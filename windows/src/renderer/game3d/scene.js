@@ -191,17 +191,51 @@ export class WorldScene {
     }
   }
 
-  /** Creates or updates a model for every rider in the simulation. */
+  /**
+   * Whether a rider is drawn: only those within a stretch of road around you (so a long course full of riders
+   * costs no more than a short one), and never anyone riding the other way, as on a stretch of road the loop
+   * rides twice in opposite directions (hairpins close by along the road are fine). `keep` is the wider window
+   * a rider already drawn stays within before its model is let go.
+   */
+  isShown(r, sim = this.sim, keep = false) {
+    if (!sim || r.isPlayer) return true;
+    const pl = sim.player;
+    let rel = r.d - pl.d;
+    if (sim.mode === 'free') {
+      const L = sim.route.length;
+      rel = ((rel % L) + L) % L;
+      if (rel > L / 2) rel -= L;
+    }
+    if (rel < (keep ? -1300 : -800) || rel > (keep ? 2600 : 2000)) return false;
+    if (Math.abs(rel) < 150) return true;
+    return Math.cos(this.route.heading(r.d) - this.route.heading(pl.d)) > COS_100;
+  }
+
+  /** Creates or updates a model for every rider near you in the simulation (a few new ones a frame). */
   syncRiders(sim) {
+    this.sim = sim;
     const seen = new Set();
     const p = {};
     this.flameRider = null;
     this.pacerLabels.begin();
+    let budget = this.riders.size < 3 ? Infinity : 3; // new models a frame, so riders coming into range never stall it
     for (const r of sim.riders) {
-      seen.add(r.id);
-      if (r.flames) this.flameRider = r;
       let model = this.riders.get(r.id);
+      const shown = this.isShown(r, sim, !!model);
+      if (!shown && !model) continue;
+      seen.add(r.id);
+      if (!shown) {
+        // Out of range but recently drawn: hidden, and dropped once it is well away (see isShown keep).
+        if (!this.isShown(r, sim, true)) seen.delete(r.id);
+        model.root.visible = false;
+        continue;
+      }
+      if (r.flames) this.flameRider = r;
       if (!model || model.kitKey !== kitKey(r.kit)) {
+        if (!model && budget-- <= 0) {
+          seen.delete(r.id);
+          continue;
+        }
         if (model) {
           this.scene.remove(model.root);
           model.dispose();
@@ -216,7 +250,7 @@ export class WorldScene {
         this.riders.set(r.id, model);
         this.scene.add(model.root);
       }
-      model.root.visible = !r.hidden;
+      model.root.visible = !r.hidden && shown;
       this.route.position(r.d, r.lateral, p);
       model.root.position.set(p.x, p.y + 0.06, p.z);
       // Pitch with the gradient, yaw along the road.
@@ -447,6 +481,8 @@ function bodyFor(r) {
 function hairFor(id) {
   return HAIR[(id * 3 + 1) % HAIR.length];
 }
+
+const COS_100 = Math.cos((100 * Math.PI) / 180);
 
 function disposeTree(root) {
   root.traverse((o) => {
