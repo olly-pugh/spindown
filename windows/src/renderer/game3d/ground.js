@@ -452,6 +452,10 @@ export function landMaterial(opts, extra = {}) {
     grade: { value: new THREE.Vector4(opts.saturation ?? 0.6, opts.gamma ?? 0.8, opts.gain ?? 2.25, 0) },
     tint: { value: new THREE.Vector3(...(opts.tint ?? [1.42, 1.08, 0.56])) },
     reliefStrength: { value: 1 },
+    // Season (the Lakes): snow line (m), snow cover, autumn bracken, spring freshness; all off for summer.
+    season: { value: new THREE.Vector4(...(opts.season ?? [9999, 0, 0, 0])) },
+    // 1 in the Lakes: dark volcanic rock only on the steepest crags, no limestone pavement.
+    lakeland: { value: opts.lakeland ? 1 : 0 },
   };
   m.userData.uniforms = uniforms;
   m.onBeforeCompile = (shader) => {
@@ -476,6 +480,8 @@ export function landMaterial(opts, extra = {}) {
         uniform vec4 nearRect, farRect, wallRect, reliefRect, farNRect, classRect, roadRect, grade;
         uniform vec3 tint;
         uniform float reliefStrength;
+        uniform vec4 season;
+        uniform float lakeland;
         varying vec3 vTerrainPos;
         varying vec3 vTerrainDetail;
         varying vec3 vTerrainNormal;
@@ -494,6 +500,34 @@ export function landMaterial(opts, extra = {}) {
           #else
           return a;
           #endif
+        }
+        // Smooth value noise and fbm (the Lakes' ground colour and micro-relief).
+        float vn(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(lh(i), lh(i + vec2(1.0, 0.0)), u.x), mix(lh(i + vec2(0.0, 1.0)), lh(i + vec2(1.0, 1.0)), u.x), u.y);
+        }
+        float fbm3(vec2 p) {
+          float a = 0.5 * vn(p);
+          p = mat2(1.6, 1.2, -1.2, 1.6) * p + 5.3;
+          a += 0.3 * vn(p);
+          p = mat2(1.6, 1.2, -1.2, 1.6) * p + 2.1;
+          a += 0.2 * vn(p);
+          return a;
+        }
+        // Fields: the nearest of a jittered lattice of seeds (cells ~ a valley field), as id and edge distance.
+        vec3 cells(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          float d1 = 9.0, d2 = 9.0;
+          vec2 id = vec2(0.0);
+          for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            vec2 g = vec2(float(x), float(y));
+            vec2 o = vec2(lh(i + g), lh(i + g + 31.7)) * 0.8 + 0.1;
+            float d = length(g + o - f);
+            if (d < d1) { d2 = d1; d1 = d; id = i + g; }
+            else if (d < d2) d2 = d;
+          }
+          return vec3(lh(id + 3.1), lh(id + 17.9), d2 - d1);
         }
         vec2 layerNrm(vec2 p, float k, float scale) {
           return texture(normalArr, vec3(p / scale, k)).xy * 2.0 - 1.0;
@@ -578,9 +612,9 @@ export function landMaterial(opts, extra = {}) {
         // ground (from the relief); pavements stay mostly bare.
         float exposure = clamp(0.18 + 0.82 * bare + max(0.0, curv) * 0.9 + smoothstep(0.12, 0.35, slope) * 0.6, 0.0, 1.0);
         // Flat bare rock on the limestone is pavement (OSM maps most of it simply as bare rock).
-        float pave = max(cw.a, cw.r * (1.0 - smoothstep(0.05, 0.14, slope)));
+        float pave = max(cw.a, cw.r * (1.0 - smoothstep(0.05, 0.14, slope))) * (1.0 - lakeland);
         float rockClass = max(cw.r * exposure, pave * (0.6 + 0.4 * exposure));
-        float wRock = clamp(rockClass + smoothstep(0.30, 0.52, slope + (patchN - 0.5) * 0.08) + max(0.0, curv - 0.25) * 1.2 * smoothstep(0.08, 0.2, slope), 0.0, 1.0);
+        float wRock = clamp(rockClass + smoothstep(mix(0.30, 0.50, lakeland), mix(0.52, 0.78, lakeland), slope + (patchN - 0.5) * 0.08) + max(0.0, curv - 0.25) * 1.2 * smoothstep(0.08, 0.2, slope), 0.0, 1.0);
         float wScree = clamp(cw.g, 0.0, 1.0) * (1.0 - wRock);
         float wRough = clamp(cw.b, 0.0, 1.0) * (1.0 - wRock - wScree);
         // On the plateau the turf is limestone grassland, thin over the rock; lower down it is meadow and pasture.
@@ -605,9 +639,89 @@ export function landMaterial(opts, extra = {}) {
         float pn = lh(floor(pd / 6.0) + 0.5) * 0.35 + lh(floor(pd / 2.0)) * 0.15 + patchN * 0.5;
         vec3 patchTint = mix(vec3(0.88, 0.95, 0.80), vec3(1.10, 1.05, 0.92), smoothstep(0.35, 0.75, pn));
         vec3 veg = sat * mix(vec3(1.0), vegDet * mix(vec3(1.0), patchTint, 0.6), 0.12 + 0.88 * nearK);
+        // ---- The Lakes: the fells painted as they are, not as a 10 m photo blurs them ----
+        // In-bye fields of different greens in the valleys; bracken on the lower fellsides, tawny moor grass and
+        // heather higher up, gullies and scree streaks down the steep ground, rock breaking through on the edges.
+        vec2 mrN = vec2(0.0);
+        if (lakeland > 0.5) {
+          // Noise at three scales, stretched to use their whole range (fbm bunches up around 0.5).
+          float big = smoothstep(0.25, 0.75, fbm3(pd / 300.0));
+          float mid = smoothstep(0.22, 0.78, fbm3(pd / 55.0 + 7.3));
+          float clump = smoothstep(0.2, 0.8, vn(pd / 14.0 + 3.3) * 0.65 + vn(pd / 5.0) * 0.35);
+          float fine = vn(pd / 3.1 + 1.7) * 0.6 + vn(pd / 1.1) * 0.4;
+          float elev = vTerrainPos.y + (big - 0.5) * 140.0;
+          float level0 = 1.0 - smoothstep(0.02, 0.075, slope + (mid - 0.5) * 0.025); // (slope is 1 - cos: 0.06 is 20°, 0.134 is 30°)
+          float valley = level0 * (1.0 - smoothstep(160.0, 320.0, elev));
+          // Down-slope direction, for streaks that run with the fall line.
+          vec2 down = normalize(vec2(tN.x, -tN.z) + vec2(1e-4));
+          vec2 across = vec2(-down.y, down.x);
+          float streak = vn(vec2(dot(pd, across) / 6.0, dot(pd, down) / 60.0) + 9.1) * 0.65 + vn(vec2(dot(pd, across) / 2.2, dot(pd, down) / 20.0)) * 0.35;
+          // ---- In-bye fields: each its own green, some cut for hay, some rushy, darker by the walls ----
+          vec3 fc = cells(pd / 95.0 + vec2(big, mid) * 0.4);
+          float k = fc.x * 5.0;
+          vec3 pasture = k < 1.0 ? vec3(0.050, 0.115, 0.022)
+                       : k < 2.0 ? vec3(0.085, 0.150, 0.028)
+                       : k < 3.0 ? vec3(0.125, 0.185, 0.035)
+                       : k < 4.0 ? vec3(0.150, 0.175, 0.060)
+                       : vec3(0.100, 0.125, 0.045);
+          pasture *= 0.8 + 0.4 * fc.y;
+          float hay = step(0.8, fc.y);
+          // Hay meadows: pale, with mowing stripes each field its own way.
+          float ang = fc.x * 6.283;
+          float stripes = smoothstep(0.3, 0.7, abs(fract(dot(pd, vec2(cos(ang), sin(ang))) / 7.0) - 0.5) * 2.0);
+          pasture = mix(pasture, mix(vec3(0.20, 0.21, 0.085), vec3(0.17, 0.19, 0.07), stripes * (1.0 - smoothstep(80.0, 260.0, dist))), hay);
+          // Rushes in the wet fields: dark tufts.
+          pasture = mix(pasture, vec3(0.045, 0.075, 0.03), step(fc.y, 0.15) * smoothstep(0.45, 0.8, clump) * 0.8);
+          pasture *= 0.82 + 0.36 * fine * (1.0 - hay * 0.6);
+          pasture = mix(pasture * 0.7, pasture, smoothstep(0.0, 0.08, fc.z)); // darker, lusher margins by the walls
+          // ---- The fells: grass, bracken, moor grass, heather, bilberry ----
+          float upper = smoothstep(300.0, 520.0, elev);
+          vec3 fellGrass = mix(vec3(0.048, 0.090, 0.040), vec3(0.100, 0.125, 0.045), mid) * (0.8 + 0.4 * big);
+          vec3 bracken = mix(vec3(0.120, 0.200, 0.026), vec3(0.165, 0.235, 0.034), fine);
+          vec3 moor = mix(vec3(0.175, 0.150, 0.085), vec3(0.135, 0.135, 0.075), fine);
+          vec3 heather = mix(vec3(0.060, 0.042, 0.038), vec3(0.085, 0.060, 0.050), fine);
+          vec3 bilberry = vec3(0.050, 0.090, 0.025);
+          vec3 fell = mix(fellGrass, moor, upper * (0.55 + 0.45 * big));
+          float brk = smoothstep(0.25, 0.75, fbm3(pd / 130.0 + 41.0));
+          float brackenK = (1.0 - upper * 0.8) * smoothstep(0.5, 0.62, brk * 0.7 + mid * 0.2 + clump * 0.1) * smoothstep(0.025, 0.09, slope);
+          fell = mix(fell, bracken, brackenK);
+          fell = mix(fell, heather, upper * smoothstep(0.5, 0.65, mid * 0.6 + clump * 0.4) * (0.6 + 0.4 * big));
+          fell = mix(fell, bilberry, smoothstep(0.6, 0.85, clump) * 0.45 * (1.0 - level0) * (1.0 - brackenK));
+          fell *= 0.8 + 0.4 * fine;
+          // Gullies: wetter, darker and greener; ridges and edges paler and thinner.
+          fell = mix(fell, fell * vec3(0.62, 0.8, 0.62), clamp(-curv * 3.0, 0.0, 1.0));
+          fell = mix(fell, fell * vec3(1.2, 1.1, 0.92), clamp(curv * 2.5, 0.0, 1.0));
+          // Scree and stony streaks down the steep ground.
+          float steep = smoothstep(0.11, 0.28, slope);
+          vec3 stony = mix(vec3(0.085, 0.087, 0.083), vec3(0.15, 0.148, 0.14), fine);
+          fell = mix(fell, stony, steep * smoothstep(0.5, 0.68, streak) * 0.9);
+          vec3 lakesVeg = mix(fell, pasture, valley);
+          // The imagery still knows where woods, bogs and villages are: keep a little of its light and dark.
+          float sl = dot(sat, vec3(0.2126, 0.7152, 0.0722)), pl = dot(lakesVeg, vec3(0.2126, 0.7152, 0.0722));
+          // Exposure from the imagery (so the land sits with the sun as before), hue and contrast from the palette.
+          // (Only a little of it: the satellite saw its own sunlit and shaded slopes, and they would be lit twice.)
+          vec3 painted = lakesVeg * clamp(mix(1.0, sl / 0.125, 0.3), 0.7, 1.2) * 0.62;
+          painted = mix(painted, sat * vec3(0.9, 1.0, 0.85), wRough * 0.25);
+          veg = painted * mix(vec3(1.0), vegDet, 0.45 * nearK);
+          // Rock breaking through on steep, convex ground.
+          wRock = max(wRock, steep * smoothstep(0.6, 0.78, mid * 0.5 + fine * 0.3 + clump * 0.2 + max(0.0, curv) * 0.8) * 0.9);
+          // Micro-relief: hummocks and, on steep grass, sheep-trod terracettes along the contours.
+          #if LAND_DETAIL >= 1
+          float e = 0.6;
+          vec2 q = pd / 9.0;
+          float h0 = fbm3(q);
+          mrN = vec2(fbm3(q + vec2(e / 9.0, 0.0)) - h0, fbm3(q + vec2(0.0, e / 9.0)) - h0) * 9.0 * (0.5 + steep);
+          float terr = smoothstep(0.07, 0.15, slope) * (1.0 - steep * 0.7) * (1.0 - smoothstep(40.0, 120.0, dist));
+          float tz = vTerrainPos.y / 0.9 + (mid - 0.5) * 3.0;
+          float tw = fwidth(tz);
+          float trod = (1.0 - smoothstep(0.0, 0.25 + tw, abs(fract(tz) - 0.5) * 2.0 - 0.55)) * terr * (1.0 - smoothstep(0.3, 0.6, tw));
+          veg *= 1.0 - trod * 0.12;
+          mrN += down * trod * 0.25;
+          #endif
+        }
         // Rock and scree keep their own colour (the imagery cannot see a face or the grey of a scree).
-        vec3 rockC = vec3(0.42, 0.40, 0.36);
-        vec3 screeC = vec3(0.34, 0.34, 0.33);
+        vec3 rockC = mix(vec3(0.42, 0.40, 0.36), vec3(0.12, 0.125, 0.12), lakeland);
+        vec3 screeC = mix(vec3(0.34, 0.34, 0.33), vec3(0.15, 0.15, 0.15), lakeland);
         vec3 mineral = vec3(0.0);
         float wMin = wRock + wScree;
         if (wMin > 0.01) {
@@ -643,16 +757,40 @@ export function landMaterial(opts, extra = {}) {
         // The dry-stone wall network, painted where the 3D walls are too far away to draw.
         float wl = texture2D(wallMap, rectUv(pd, wallRect)).r * smoothstep(0.0, 50.0, rectEdge(pd, wallRect));
         col = mix(col, col * 0.62 + vec3(0.02), wl * smoothstep(150.0, 600.0, dist));
+        // ---- The season ----
+        // Autumn: the bracken on the fellsides turns russet, the rough grass straw; the valley fields stay green.
+        if (season.z > 0.0) {
+          float fell = clamp(wRough + smoothstep(0.10, 0.32, slope) * 0.85, 0.0, 1.0) * (1.0 - wMin);
+          float clump = smoothstep(0.25, 0.65, patchN + lh(floor(pd / 4.0)) * 0.3);
+          float cl = dot(col, vec3(0.3333));
+          // Hue from the bracken, brightness from the ground it covers (the imagery is dark and linear).
+          vec3 bracken = mix(vec3(1.75, 0.62, 0.22), vec3(1.55, 0.85, 0.32), clump) * cl * 0.85;
+          col = mix(col, bracken, fell * (0.4 + 0.35 * clump) * season.z);
+          col = mix(col, col * vec3(1.06, 0.98, 0.82), (1.0 - fell) * season.z * 0.5);
+        }
+        // Spring: fresher, yellower greens in the fields.
+        if (season.w > 0.0) col = mix(col, col * vec3(0.98, 1.08, 0.86), season.w * (1.0 - wMin) * 0.5);
+        // Winter: the grass faded and frosty, snow on the tops (deeper and lower on the north-facing slopes, never on
+        // the steepest crags).
+        if (season.y > 0.0) {
+          float cl = dot(col, vec3(0.3333));
+          col = mix(col, vec3(cl) * vec3(1.14, 1.06, 0.78) * 1.1, 0.35 * season.y);
+          float n = patchN * 70.0 + lh(floor(pd / 5.0)) * 25.0 - tN.z * 60.0;
+          float snow = smoothstep(season.x - 60.0, season.x + 90.0, vTerrainPos.y + n) * (1.0 - smoothstep(0.55, 0.9, slope));
+          float frost = smoothstep(season.x - 260.0, season.x - 60.0, vTerrainPos.y) * 0.25 * (1.0 - wMin);
+          col = mix(col, vec3(0.56, 0.58, 0.62), clamp(snow * season.y + frost, 0.0, 1.0));
+        }
         diffuseColor.rgb *= col;
         // Detail bumps from the photos, fading with distance.
         #if LAND_DETAIL >= 1
         tN = normalize(tN + vec3(dn.x, 0.0, -dn.y) * 0.55 * nearK * reliefStrength);
+        tN = normalize(tN + vec3(-mrN.x, 0.0, mrN.y) * 0.35 * (1.0 - smoothstep(60.0, 900.0, dist)) * reliefStrength);
         #endif
       `)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = normalize((viewMatrix * vec4(tN, 0.0)).xyz);`);
   };
-  m.customProgramCacheKey = () => `land-v1-${opts.detail ?? 2}`;
+  m.customProgramCacheKey = () => `land-v2-${opts.detail ?? 2}`;
   return m;
 }
 

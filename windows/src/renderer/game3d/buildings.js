@@ -1198,7 +1198,11 @@ function roofRect(A, b, N = null) {
   }
   const ridgeLayer = b.roofLayer === L.STONESLATE ? L.ASHLAR : b.roofLayer === L.SLATE ? L.PANTILE : b.roofLayer;
   A.setLayer(ridgeLayer);
-  if (ridgeLayer === L.ASHLAR) A.colour(P.dalesStone, 0.8);
+  if (b.src?.ridge === 'slate') {
+    // Lakeland: slate ridges (or blue-grey ridge tiles), not terracotta.
+    A.setLayer(L.SLATE);
+    A.setColour(0.55, 0.57, 0.6);
+  } else if (ridgeLayer === L.ASHLAR) A.colour(P.dalesStone, 0.8);
   else if (b.roofLayer === L.SLATE) A.setColour(0.62, 0.42, 0.36);
   else A.setColour(0.92, 0.92, 0.92);
   const rw = 0.15, rh = 0.11;
@@ -1321,8 +1325,9 @@ function roofInset(A, b, N = null) {
   }
   // Hip tiles along the corners.
   const ridgeLayer = b.roofLayer === L.SLATE ? L.PANTILE : b.roofLayer;
-  A.setLayer(ridgeLayer);
-  if (b.roofLayer === L.SLATE) A.setColour(0.62, 0.42, 0.36);
+  A.setLayer(b.src?.ridge === 'slate' ? L.SLATE : ridgeLayer);
+  if (b.src?.ridge === 'slate') A.setColour(0.55, 0.57, 0.6);
+  else if (b.roofLayer === L.SLATE) A.setColour(0.62, 0.42, 0.36);
   else A.setColour(0.9, 0.9, 0.9);
   for (let i = 0; i < n; i++) {
     const p0 = outer[i], p1 = inner[i];
@@ -1850,7 +1855,7 @@ export function villageBuildings(items, { shadows = true, q = null } = {}) {
     if (Array.isArray(b.footprint) && b.footprint.length >= 6) ring = b.footprint;
     const style = b.kind === 'barn' ? 'barn' : b.kind === 'render' ? 'dalesRender' : b.kind === 'cottage' ? 'cottage' : b.kind;
     const storeys = style === 'barn' ? 1 : Math.max(1, Math.min(3, Math.round(b.h / 2.75)));
-    return { ring, y: b.y, h: b.h, k: 'house', style: STYLE[style] ? style : 'cottage', storeys, chimney: b.chimney, tint: b.tint, roofKind: b.roof, frontAll: true, axis: [ax, az], foot: 1.2, n: b.name };
+    return { ring, y: b.y, h: b.h, k: 'house', style: STYLE[style] ? style : 'cottage', storeys, chimney: b.chimney, tint: b.tint, roofKind: b.roof, ridge: b.ridge, frontAll: true, axis: [ax, az], foot: 1.2, n: b.name };
   });
   const res = buildingSet(list, {
     q,

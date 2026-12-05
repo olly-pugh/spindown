@@ -89,8 +89,8 @@ function beardFor(body, skin, hair) {
   const h = [...`${skin}${hair}`].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % 100;
   return h < 30 ? 0.35 : h < 45 ? 1 : 0;
 }
-function kitMat(kit, skin, landmarks, body, hair) {
-  const beard = beardFor(body, skin, hair);
+function kitMat(kit, skin, landmarks, body, hair, beardOverride) {
+  const beard = beardOverride ?? beardFor(body, skin, hair);
   const key = `${kit.jersey.id}|${skin}|${body}|${hair}|${beard}`;
   if (!kitMaterials.has(key)) kitMaterials.set(key, kitMaterial(kit, skin, landmarks, { beard, hair }));
   return kitMaterials.get(key);
@@ -98,7 +98,7 @@ function kitMat(kit, skin, landmarks, body, hair) {
 
 // ---- Gear painting --------------------------------------------------------------------------------------------
 /** Colours and surfaces of the gear regions (see scripts/people/gear.mjs) for a kit. */
-function gearPaint(kit, regions) {
+function gearPaint(kit, regions, look = null) {
   const G = regions;
   const helmet = new THREE.Color(kit.helmet.color);
   const darkHelmet = helmet.r + helmet.g + helmet.b < 0.25;
@@ -116,6 +116,11 @@ function gearPaint(kit, regions) {
     [G.BUCKLE]: [new THREE.Color('#2b2b2b'), [0.4, 0.2]], [G.PAD]: [new THREE.Color('#202020'), [0.9, 0]],
     [G.LENS]: [lens, [0.05, 0.9]], [G.FRAME]: [frame, [0.35, 0.1]],
   };
+  // Clear lenses in plain black frames (a rider who wears his own glasses).
+  if (look?.glasses === 'clear') {
+    P[G.LENS] = [new THREE.Color('#8e9aa2'), [0.04, 0.55]];
+    P[G.FRAME] = [new THREE.Color('#0b0b0c'), [0.4, 0.05]];
+  }
   return P;
 }
 
@@ -193,12 +198,12 @@ const bikeCache = new Map();
 /** Riders further than this (m) from the camera, though in the detailed set, use the middle level. */
 const MID_FROM = 9;
 
-function bikeAndGear(kit, lod, boneIdx, assets, body) {
-  const key = `${body}|${lod}|${kit.bike.id}|${kit.bike.color}|${kit.wheels.id}|${kit.helmet.id}|${kit.jersey.accent}`;
+function bikeAndGear(kit, lod, boneIdx, assets, body, look = null) {
+  const key = `${body}|${lod}|${kit.bike.id}|${kit.bike.color}|${kit.wheels.id}|${kit.helmet.id}|${kit.jersey.accent}|${look?.glasses ?? ''}`;
   if (bikeCache.has(key)) return bikeCache.get(key);
   const geos = assets.geometries, regions = assets.meta.gear.regions;
   const B = assets.meta.bodies[body], b = B.suffix;
-  const paint = gearPaint(kit, regions);
+  const paint = gearPaint(kit, regions, look);
   const aero = (kit.helmet.aero ?? 1) < 1;
   const lodS = lod === 'near' ? '' : 'Far'; // mid and far share the light helmet, glasses and shoes
   const g = (name) => geos[name + lodS + b] ?? geos[name + b];
@@ -214,6 +219,66 @@ function bikeAndGear(kit, lod, boneIdx, assets, body) {
   merged.computeBoundingSphere();
   bikeCache.set(key, merged);
   return merged;
+}
+
+/**
+ * A slimmer copy of a body geometry: each vertex is drawn towards the bone segment it mostly follows (the bone to
+ * its child, in the bind pose), by `slim` on the limbs and a little less on the torso; the head, hands and feet
+ * keep their size, so the helmet, glasses and shoes still fit. The joints stay where they are, so the feet stay on
+ * the pedals and the hands on the bars.
+ */
+const slimCache = new Map();
+export function slimBody(geo, bones, slim) {
+  if (!geo || !slim || slim >= 1) return geo;
+  const key = `${geo.uuid}|${slim}`;
+  if (slimCache.has(key)) return slimCache.get(key);
+  const child = bones.map(() => -1);
+  bones.forEach((b, i) => {
+    if (b.parent >= 0 && child[b.parent] < 0) child[b.parent] = i;
+  });
+  // Prefer the child that continues the limb (upperarm -> forearm, not a twist bone).
+  bones.forEach((b, i) => {
+    if (b.parent < 0) return;
+    const pn = bones[b.parent].name.replace(/\.[LR]$/, ''), n = b.name.replace(/\.[LR]$/, '');
+    const next = { thigh: 'shin', shin: 'foot', upperarm: 'forearm', forearm: 'hand', clavicle: 'upperarm', pelvis: 'spine', spine: 'chest', chest: 'neck' }[pn];
+    if (next === n) child[b.parent] = i;
+  });
+  const factor = (name) => {
+    const n = name.replace(/\.[LR]$/, '');
+    if (/head|neck|hand|foot|toe|finger|thumb|eye|jaw/.test(n)) return 1;
+    if (/thigh|shin|upperarm|forearm/.test(n)) return slim;
+    return 1 - (1 - slim) * 0.75; // pelvis, spine, chest, clavicles
+  };
+  const g = geo.clone();
+  g.userData = { ...geo.userData };
+  const pos = g.attributes.position, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+  if (!si || !sw) return geo;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), v = new THREE.Vector3(), q = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    let best = 0, bw = -1;
+    for (let k = 0; k < 4; k++) {
+      const w = sw.getComponent(i, k);
+      if (w > bw) [bw, best] = [w, si.getComponent(i, k)];
+    }
+    const bone = bones[best];
+    if (!bone) continue;
+    const f = factor(bone.name);
+    if (f >= 1 || child[best] < 0) continue;
+    a.fromArray(bone.pos);
+    b.fromArray(bones[child[best]].pos);
+    v.fromBufferAttribute(pos, i);
+    const ab = b.clone().sub(a);
+    const t = THREE.MathUtils.clamp(v.clone().sub(a).dot(ab) / Math.max(1e-6, ab.lengthSq()), 0, 1);
+    q.copy(a).addScaledVector(ab, t);
+    v.sub(q).multiplyScalar(f).add(q);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  pos.needsUpdate = true;
+  // The normals are kept: drawing a vertex straight in towards its bone hardly turns the surface (and the packed
+  // 8-bit normals would clamp if recomputed in place).
+  g.computeBoundingSphere();
+  slimCache.set(key, g);
+  return g;
 }
 
 /** Moves a body geometry's morph attributes (morph0..2) into morphAttributes, once. */
@@ -272,7 +337,7 @@ const between = (from, to, out) => out.setFromUnitVectors(_c.copy(from).normaliz
  * Builds a rider. kit: {jersey, helmet, bike, wheels} from content.js. options: {ghost, skin, hair, shadows}.
  */
 export class RiderModel {
-  constructor(kit, { ghost = false, ghostColour = null, skin = '#e0ac8a', hair = '#3a2718', shadows = true, body = 'm' } = {}) {
+  constructor(kit, { ghost = false, ghostColour = null, skin = '#e0ac8a', hair = '#3a2718', shadows = true, body = 'm', look = null } = {}) {
     const assets = riderAssets();
     const meta = { ...assets.meta, ...(assets.meta.bodies[body] ?? assets.meta.bodies.m) };
     if (!assets.meta.bodies[body]) body = 'm';
@@ -344,12 +409,13 @@ export class RiderModel {
     };
     const G = assets.geometries;
     const ghostMat = ghostColour ? pacerGhostMaterial(ghostColour) : ghostMaterial();
-    const bodyMat = ghost ? ghostMat : kitMat(kit, skin, meta.landmarks, body, hair);
+    const bodyMat = ghost ? ghostMat : kitMat(kit, skin, meta.landmarks, body, hair, look?.beard);
     const gearMat = ghost ? ghostMat : bikeMaterial();
     // Pacer ghosts never use the full-detail figure: the middle level is plenty for a see-through glow.
     this.lite = !!ghostColour;
-    this.beard = ghost ? 0 : beardFor(body, skin, hair);
-    const nearBody = this.lite ? null : make(faceMorphs(G['body' + sfx]), bodyMat);
+    this.beard = ghost ? 0 : look?.beard ?? beardFor(body, skin, hair);
+    const slim = (geo) => slimBody(geo, meta.bones, look?.slim);
+    const nearBody = this.lite ? null : make(slim(faceMorphs(G['body' + sfx])), bodyMat);
     // A face of their own: a mix of the face shapes, picked from their looks (so a rider keeps theirs).
     if (nearBody?.morphTargetInfluences) {
       const h = [...`${skin}${hair}${body}`].reduce((a, ch) => (a * 131 + ch.charCodeAt(0)) >>> 0, 11);
@@ -358,13 +424,14 @@ export class RiderModel {
       nearBody.morphTargetInfluences[0] = (r(0) * 1.3 - 0.35) * S;
       nearBody.morphTargetInfluences[1] = (r(1) * 1.3 - 0.35) * S;
       nearBody.morphTargetInfluences[2] = r(2) * r(2) * S;
+      if (look?.face) look.face.forEach((x, k) => (nearBody.morphTargetInfluences[k] = x * S));
     }
-    this.near = this.lite ? [] : [nearBody, make(bikeAndGear(kit, 'near', byName, assets, body), gearMat)];
+    this.near = this.lite ? [] : [nearBody, make(bikeAndGear(kit, 'near', byName, assets, body, look), gearMat)];
     if (!ghost) this.near.push(make(G['hair' + sfx], hairMaterial(hair, body === 'f' ? 'ponytail' : 'short'), false));
-    this.mid = [make(faceMorphs(G['bodyMid' + sfx] ?? G['body' + sfx]), bodyMat), make(bikeAndGear(kit, 'mid', byName, assets, body), gearMat)];
+    this.mid = [make(slim(faceMorphs(G['bodyMid' + sfx] ?? G['body' + sfx])), bodyMat), make(bikeAndGear(kit, 'mid', byName, assets, body, look), gearMat)];
     if (!ghost) this.mid.push(make(G['hair' + sfx], hairMaterial(hair, body === 'f' ? 'ponytail' : 'short'), false));
     if (this.mid[0].morphTargetInfluences && nearBody?.morphTargetInfluences) this.mid[0].morphTargetInfluences = nearBody.morphTargetInfluences;
-    this.far = [make(G['bodyFar' + sfx], bodyMat), make(bikeAndGear(kit, 'far', byName, assets, body), gearMat)];
+    this.far = [make(slim(G['bodyFar' + sfx]), bodyMat), make(bikeAndGear(kit, 'far', byName, assets, body, look), gearMat)];
     this.detail = null;
     this.setDetail(true);
     if (!ghost) {

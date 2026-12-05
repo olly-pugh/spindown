@@ -27,7 +27,7 @@ test('Mark Potts and the pacers hold exactly their watts on every road, whatever
   const sim = new WorldSim({ route: makeDales(), profile: P.newProfile(), mode: 'free', ftp: 170, seed: 5 });
   const mark = sim.riders.find((r) => r.name === 'Mark Potts');
   const pacers = sim.riders.filter((r) => r.pacer);
-  assert.ok(mark && mark.fixedPower === 350 && mark.flames);
+  assert.ok(mark && mark.fixedPower === 450 && mark.flames);
   assert.deepEqual(pacers.map((p) => p.fixedPower), [150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250]);
   let up = 0, down = 0;
   // Ride far below the set FTP for long enough that the field scales down; the fixed riders must not.
@@ -36,7 +36,7 @@ test('Mark Potts and the pacers hold exactly their watts on every road, whatever
     const g = sim.route.gradient(mark.d);
     if (g > 0.04) up++;
     if (g < -0.03) down++;
-    assert.equal(mark.power, 350);
+    assert.equal(mark.power, 450);
     for (const p of pacers) assert.equal(p.power, p.pacer.watts);
   }
   assert.ok(sim.fieldScale < 0.95, `field scaled to ${sim.fieldScale}`);

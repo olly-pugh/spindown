@@ -229,6 +229,8 @@ const TONES = {
   // (Drawn mid-grey: under the game's bright sky a true limestone white burns out.)
   limestone: { stones: ['#8a8882', '#7d7b75', '#949189', '#6f6d67', '#86827a', '#9b9890', '#78756f', '#8d8a80', '#68665f', '#8a8172', '#7f7a6e'], voids: '#22211d', lichen: ['#c4c2b8', '#b6b4a8', '#a3954f', '#71806a'], moss: '#4a5a32' },
   // Gritstone: brown-grey, darker, rougher, with green-black weathering.
+  // Lakeland: Borrowdale volcanic and Skiddaw slate, dark blue-grey-green, rough and split, grey-green lichen.
+  slate: { stones: ['#55595a', '#4b5052', '#60625e', '#474b4a', '#5a5e5c', '#3f4446', '#646a68', '#525651'], voids: '#1b1d1e', lichen: ['#8c958a', '#a1a796', '#7d8a70'], moss: '#3f5230' },
   gritstone: { stones: ['#6f695f', '#625d54', '#7a7367', '#58544c', '#6c665b', '#7f776a'], voids: '#24221e', lichen: ['#9a9a88', '#848a6e', '#a8a284'], moss: '#43502c' },
 };
 
@@ -244,7 +246,7 @@ export function wallTextures(tone = 'limestone') {
   if (wallTextures.cache?.[key]) return wallTextures.cache[key];
   const [c, g] = F.canvas2d(512, 512);
   const [hc, hg] = F.canvas2d(512, 512);
-  const r = mulberry(tone === 'limestone' ? 11 : 12);
+  const r = mulberry(tone === 'limestone' ? 11 : tone === 'slate' ? 13 : 12);
   g.fillStyle = T.voids;
   g.fillRect(0, 0, 512, 512);
   hg.fillStyle = '#000';

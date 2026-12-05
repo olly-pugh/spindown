@@ -9,7 +9,7 @@ export const PLAIN_DESCRIPTION = 'Indoor ride on a Kinetic Road Machine (inRide)
 export function worldRideInfo(sim, { workout = null } = {}) {
   const route = sim.route;
   const info = {
-    world: route.world === 'york' ? 'york' : 'dales',
+    world: route.world === 'york' ? 'york' : route.world === 'lakes' ? 'lakes' : 'dales',
     course: String(route.name ?? route.title ?? ''),
     title: String(route.title ?? ''),
     mode: workout ? 'workout' : sim.mode === 'race' ? 'race' : 'free',
@@ -28,7 +28,7 @@ export function worldRideInfo(sim, { workout = null } = {}) {
 export const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 
 function courseName(world) {
-  const c = world.course || (world.world === 'york' ? 'York Inner Ring' : 'Malham Cove and Tarn');
+  const c = world.course || (world.world === 'york' ? 'York Inner Ring' : world.world === 'lakes' ? 'Honister and Newlands' : 'Malham Cove and Tarn');
   return /loop|ring|circuit/i.test(c) ? c : `${c} loop`;
 }
 
@@ -43,7 +43,7 @@ export function worldRideName(world) {
 export function uploadText(record) {
   const world = record.world;
   if (!world) return { name: record.name, description: PLAIN_DESCRIPTION };
-  const place = world.world === 'york' ? 'York' : 'Malham, Yorkshire Dales';
+  const place = world.world === 'york' ? 'York' : world.world === 'lakes' ? 'Keswick, Lake District' : 'Malham, Yorkshire Dales';
   let what = `Virtual ride in Spindown World on the ${courseName(world)} (${place}), on real roads from OpenStreetMap.`;
   if (world.mode === 'race' && world.race) {
     what += world.place ? ` ${world.race}: finished ${ordinal(world.place)}${world.field ? ` of ${world.field}` : ''}.` : ` Rode the ${world.race}.`;

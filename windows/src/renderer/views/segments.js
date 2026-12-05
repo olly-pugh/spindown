@@ -4,13 +4,14 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { html, Modal, Section } from '../components.js';
 import * as E from '../../core/world/efforts.js';
-import { makeDales, makeYork } from '../../core/world/worlds.js';
+import { makeDales, makeYork, makeLakes } from '../../core/world/worlds.js';
 import * as P from '../../core/world/progression.js';
 import yorkData from '../game3d/data/york.json';
 import dalesData from '../game3d/data/dales.json';
+import lakesData from '../game3d/data/lakes.json';
 
 const ICON = { segment: '⏱', kom: '▲', zone: '⚡', lap: '🔁' };
-const COURSES = [['york', 'York'], ['dales', 'Malham']];
+const COURSES = [['york', 'York'], ['dales', 'Malham'], ['lakes', 'Lake District']];
 /** Kinds with the banner, live timer and result card while riding (zones are short sprints with toasts). */
 const LIVE_KINDS = ['segment', 'kom'];
 const RESULT_SECONDS = 10;
@@ -229,7 +230,7 @@ export function SegmentBoard({ sim }) {
 const builtRoutes = {};
 /** The courses (built once here when World has not built them). */
 export function courseRoute(id) {
-  builtRoutes[id] ??= id === 'york' ? makeYork(yorkData) : makeDales(dalesData);
+  builtRoutes[id] ??= id === 'york' ? makeYork(yorkData) : id === 'lakes' ? makeLakes(lakesData) : makeDales(dalesData);
   return builtRoutes[id];
 }
 
@@ -315,7 +316,7 @@ export function SegmentsPanel({ app, profile: passed, routeFor = courseRoute, in
   // From History, World's own profile when World has been opened (it is the freshest), else the saved one.
   const given = passed ?? (typeof window !== 'undefined' ? window.__spindownWorld?.profile : null) ?? null;
   const [profile, setProfile] = useState(given ?? null);
-  const [course, setCourse] = useState(initial?.world ?? (given?.lastRoute === 'dales' ? 'dales' : 'york'));
+  const [course, setCourse] = useState(initial?.world ?? (['dales', 'lakes'].includes(given?.lastRoute) ? given.lastRoute : 'york'));
   const [open, setOpen] = useState(initial?.id ?? null);
   const units = app.settings.get('units');
   useEffect(() => {

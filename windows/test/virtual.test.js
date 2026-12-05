@@ -392,7 +392,7 @@ function rosterNames(sim) {
     if (typeof v === 'string' && v.trim().length >= 3) names.add(v.trim());
   };
   for (const [key, value] of Object.entries(Content)) {
-    if (!Array.isArray(value) || !/REGULAR|PACER|ROSTER|BOT|RIVAL|NAME/i.test(key)) continue;
+    if (!Array.isArray(value) || !/REGULAR|PACER|ROSTER|BOT|RIVAL|NAME|CHARACTER/i.test(key)) continue;
     for (const item of value) {
       if (typeof item === 'string') {
         if (!/^BOT_(FIRST|LAST)$/.test(key)) add(item); // single first/last names are checked as full names below

@@ -2,7 +2,7 @@
 // segments and PRs, the PR ghost, and races. Deterministic and independent of rendering, so it is unit tested
 // and the 3D view simply draws `sim.riders`.
 import { riderParams, stepSpeed, steadySpeed, draftFraction, cadenceFor } from './physics.js';
-import { TIERS, tierFor, POWERUPS, BOT_FIRST, BOT_LAST, JERSEYS, HELMETS, BIKES, WHEELS, REGULARS, PACERS } from './content.js';
+import { TIERS, tierFor, POWERUPS, BOT_FIRST, BOT_LAST, JERSEYS, HELMETS, BIKES, WHEELS, REGULARS, PACERS, CHARACTERS } from './content.js';
 import { rng, valueNoise } from './noise.js';
 import { medalFor } from './worlds.js';
 import * as P from './progression.js';
@@ -11,7 +11,7 @@ import * as E from './efforts.js';
 export const BIKE_LENGTH = 1.75;
 /** Free-ride bot strength relative to the player's W/kg, by the bot's tier (rookie … pro). */
 export const RELATIVE_TIER = [0.8, 0.95, 1.1, 1.25, 1.4, 1.6];
-const ROAD_HALF = { york: 2.6, dales: 2.2 };
+const ROAD_HALF = { york: 2.6, dales: 2.2, lakes: 2.4 };
 
 export const RACE_PRESETS = [
   { id: 'gp30', name: 'York Grand Prix', minutes: 30, field: 20, world: 'york', blurb: '30-minute race round the inner ring, finishing under the arch.' },
@@ -23,6 +23,36 @@ export const RACE_PRESETS = [
  * Bots in a race: the preset's field, or more so that every regular in the roster is on the grid (Og Pog
  * included; Mark Potts rides as well, as a guest).
  */
+/**
+ * Free-ride riders for a course: about one every 200 m (every 300 m on low graphics; only those near you are
+ * drawn), never fewer than the short courses always had. The 41 km Lake District loop gets ~200, York's 4.5 km
+ * ring stays ~22.
+ */
+export function freeRideBotCount(length, quality = 'medium') {
+  const low = quality === 'low';
+  return Math.max(MIN_FREE_RIDERS, Math.round(length / (low ? 300 : 200)));
+}
+
+/** Never fewer riders than this on the road in a free ride, on any course. */
+export const MIN_FREE_RIDERS = 50;
+
+/**
+ * The company bubble (free ride on a long course): the stretch of road round you, from BUBBLE[0] behind to BUBBLE[1]
+ * ahead (metres), is kept busy by moving riders who are far away and out of sight to just beyond what is drawn
+ * (scene.js draws −800 m … +2 km): the slower ones ahead of you to catch, the faster ones behind you to come past.
+ */
+export const BUBBLE = [-2500, 3500];
+const BUBBLE_FAR = 6000; // only riders further away than this are moved
+
+
+/** Quips: at most one every QUIP_GAP seconds, each rider at most once a QUIP_COOLDOWN, shown for QUIP_SHOW. */
+export const QUIP_GAP = 5;
+export const QUIP_COOLDOWN = 45;
+export const QUIP_SHOW = 4.5;
+/** Seconds riding within CHAT_RANGE metres of a named rider before they chat. */
+export const CHAT_AFTER = 8;
+export const CHAT_RANGE = 40;
+
 export function raceFieldSize(preset) {
   return Math.max(preset.field, REGULARS.filter((x) => !x.power).length);
 }
@@ -70,14 +100,17 @@ export class WorldSim {
    * route: a course from worlds.js. profile: game profile (mutated with XP etc.). mode: 'free' | 'race'.
    * race: a RACE_PRESETS entry (mode 'race'). player: {ftp}. seed: randomness for bots.
    * pacers: whether the pacer ghosts ride (free ride only); startPacer: watts of the one to start beside, or null.
+   * startAt: in free ride, how far along the course to start (a course you carry on along from where you stopped).
    */
-  constructor({ route, profile, mode = 'free', race = null, ftp = 200, seed = 7, botCount = 16, pacers = true, startPacer = null }) {
+  constructor({ route, profile, mode = 'free', race = null, ftp = 200, seed = 7, botCount = 16, pacers = true, startPacer = null, startAt = 0 }) {
     this.route = route;
     this.L = route.length;
     this.profile = profile;
     this.mode = mode;
     this.time = 0; // simulation seconds
     this.random = rng(seed);
+    this.quipRandom = rng(seed + 101); // its own stream, so quips never change the riding
+    this.lastQuipAt = -1e9;
     this.roadHalf = ROAD_HALF[route.world] ?? 2.4;
     this.ftp = ftp;
     this.events = [];
@@ -119,7 +152,15 @@ export class WorldSim {
       this.ghost = makeRider({ name: 'Your PR', isGhost: true, kit: this.player.kit, ghostData: ghost, tier: this.player.tier, mass: this.player.mass });
       this.riders.push(this.ghost);
     }
-    if (mode === 'free') {
+    this.startAt = mode === 'free' ? ((startAt % this.L) + this.L) % this.L : 0;
+    if (this.startAt > 1) {
+      // Carrying on along the course: everyone (bots, pacers, Mark Potts) moves up the road with you. The lap only
+      // counts from the next time you cross the line.
+      for (const r of this.riders) if (!r.isGhost) r.d += this.startAt;
+      if (this.ghost) this.ghost.hidden = true;
+      const next = route.landmarks.find((m) => m.at > this.startAt) ?? route.landmarks[0];
+      this.events.push({ type: 'banner', text: `Carrying on from ${(this.startAt / 1000).toFixed(1)} km${next ? `: ${next.name} ahead` : ''}` });
+    } else if (mode === 'free') {
       // Free ride starts on the line, so the first lap counts.
       this.lapStart = 0;
       this.lapStartDistance = this.L;
@@ -157,6 +198,8 @@ export class WorldSim {
       fixedPower: regular?.power ?? null,
       flames: !!regular?.flames,
       build: regular?.build ?? null,
+      quips: regular?.quips ?? null,
+      character: !!regular?.character,
       body: regular?.body ?? null,
       preferredLateral: (r() * 2 - 1) * this.roadHalf * 0.7,
       wPrime: 18000, // anaerobic reserve (J)
@@ -168,19 +211,37 @@ export class WorldSim {
     const r = this.random;
     this.player.d = 0;
     this.player.lateral = 0.6;
-    // The regulars ride every day (Og Pog always), topped up with occasional visitors; small groups ride
-    // together and everyone is spread round the loop. Mark Potts always rides too, on his own.
+    // The regulars ride every day (Og Pog always), with the characters (all of them on a long course, some on a
+    // short one) and visitors topping up the numbers; small groups ride together, spread round the loop.
+    // Mark Potts always rides too, on his own.
     const others = REGULARS.filter((x) => !x.fastest && !x.power).sort(() => r() - 0.5);
     const regulars = [REGULARS.find((x) => x.fastest), ...others].slice(0, Math.max(count, Math.min(REGULARS.length - 1, count + 4)));
-    const riders = regulars.map((reg) => ({ reg, tier: TIERS.find((t) => t.id === reg.tier) }));
-    for (let i = regulars.length; i < count; i++) riders.push({ reg: null, tier: TIERS[Math.floor(r() * TIERS.length)] });
-    let i = 0;
-    while (i < riders.length) {
-      const groupSize = Math.min(riders.length - i, 1 + Math.floor(r() * 3));
-      const at = i < 3 ? 25 + i * 14 : r() * this.L; // a few right by the start so there is company straight away
+    const chars = [...CHARACTERS].sort(() => r() - 0.5);
+    const charCount = Math.min(chars.length, Math.max(count - regulars.length, Math.round(count / 3)));
+    const named = [...regulars, ...chars.slice(0, charCount)];
+    const riders = named.map((reg) => ({ reg, tier: TIERS.find((t) => t.id === reg.tier) }));
+    for (let i = named.length; i < count; i++) riders.push({ reg: null, tier: TIERS[Math.floor(r() * TIERS.length)] });
+    // Mix the named riders through the field (Og Pog stays first, by the start).
+    for (let i = riders.length - 1; i > 1; i--) {
+      const j = 1 + Math.floor(r() * i);
+      [riders[i], riders[j]] = [riders[j], riders[i]];
+    }
+    // Groups of 1-4: a few right by the start so there is company straight away, one just behind (to come past),
+    // the rest spread evenly round the loop.
+    const groups = [];
+    for (let i = 0; i < riders.length;) {
+      const size = Math.min(riders.length - i, 1 + Math.floor(r() * (riders.length > 60 ? 4 : 3)));
+      groups.push(riders.slice(i, i + size));
+      i += size;
+    }
+    const spread = Math.max(1, groups.length - 6);
+    groups.forEach((group, g) => {
+      const at = g < 3 ? 25 + g * 14
+        : g < 5 ? 120 + r() * 380
+          : g === 5 ? -(70 + r() * 110)
+            : this.L * ((g - 6 + 0.15 + r() * 0.7) / spread);
       const intensity = 0.62 + r() * 0.13;
-      for (let k = 0; k < groupSize; k++, i++) {
-        const { reg, tier } = riders[i];
+      group.forEach(({ reg, tier }, k) => {
         // Riders are set relative to your own level, so the road has some slower and some faster than you
         // whatever your fitness: each tier is a step up from the one below (Og Pog well ahead of everyone).
         const step = TIERS.indexOf(tier);
@@ -192,12 +253,12 @@ export class WorldSim {
         bot.v = steadySpeed(bot.wkg * bot.mass * bot.intensity, this.route.gradient(bot.d), this.params(bot));
         bot.groupIntensity = reg?.fastest ? 0.86 : intensity; // Og Pog always rides hard
         this.riders.push(bot);
-      }
-    }
+      });
+    });
     // Mark Potts starts a little way back, so he comes past in a blaze of fire early on.
     for (const reg of REGULARS.filter((x) => x.power)) {
       const bot = this.makeBot(0, 1, reg);
-      bot.d = -(140 + r() * 80);
+      bot.d = -(55 + r() * 35); // close enough to come past in a blaze within a few seconds of setting off
       bot.preferredLateral = bot.lateral = bot.targetLateral = -0.5;
       bot.v = steadySpeed(bot.fixedPower, this.route.gradient(bot.d), this.params(bot));
       this.riders.push(bot);
@@ -268,7 +329,7 @@ export class WorldSim {
     const bestWatts = Math.max(...field0.map((b) => b.wkg * b.mass));
     const og = REGULARS[0];
     this.riders.push(this.makeBot(Math.max(bestWkg * 1.06, (Math.max(bestWatts * 1.13, base * 1.12)) / og.mass), 1, og));
-    // Mark Potts rides every race at his 350 W, as a guest: he would win most of them, so he takes no place.
+    // Mark Potts rides every race at his 450 W, as a guest: he would win most of them, so he takes no place.
     const guests = REGULARS.filter((x) => x.power).map((reg) => Object.assign(this.makeBot(0, 1, reg), { unplaced: true }));
     // Race distance: what the player would cover at ~95% FTP with typical drafting in the set time, ending on the line.
     const p = this.params(this.player);
@@ -336,7 +397,9 @@ export class WorldSim {
     // Bot power decisions.
     for (const rider of this.riders) if (!rider.isPlayer && !rider.isGhost) this.botPower(rider, dt);
 
-    // Drafting (computed from positions before moving).
+    // Who is near whom, by position on the road (so drafting and steering look only at neighbours), then
+    // drafting (computed from positions before moving).
+    this.sortByPosition();
     this.computeDrafts();
 
     // Move everyone.
@@ -366,9 +429,52 @@ export class WorldSim {
     }
 
     this.adapt(dt, hasPower);
+    if (this.mode === 'free') {
+      this.companyClock = (this.companyClock ?? 0) + dt;
+      if (this.companyClock >= 1) {
+        this.companyClock = 0;
+        this.keepCompany();
+      }
+    }
     this.playerProgress(dt, hasPower, input);
     if (racing) this.updateRace();
     return this.events;
+  }
+
+  // ---- Company ----------------------------------------------------------------------------------------
+
+  /** Where a rider is relative to you along the loop (metres; positive ahead). */
+  relativeD(b) {
+    const L = this.L;
+    let d = (((b.d - this.player.d) % L) + L) % L;
+    if (d > L / 2) d -= L;
+    return d;
+  }
+
+  /** Keeps the road round you busy on a long course (see BUBBLE). Moves riders only ever forward or back along it. */
+  keepCompany(maxMoves = 6) {
+    if (this.L < BUBBLE_FAR * 2 + (BUBBLE[1] - BUBBLE[0])) return; // a short loop is full anyway
+    const p = this.player, r = this.random;
+    const bots = this.riders.filter((b) => !b.isPlayer && !b.isGhost && !b.pacer && b.fixedPower == null);
+    const want = Math.min(50, Math.round(bots.length * 0.4));
+    let inside = 0;
+    const far = [];
+    for (const b of bots) {
+      const d = this.relativeD(b);
+      if (d > BUBBLE[0] && d < BUBBLE[1]) inside++;
+      else if (Math.abs(d) > BUBBLE_FAR) far.push(b);
+    }
+    for (let k = 0; k < maxMoves && inside < want && far.length; k++, inside++) {
+      const b = far.splice(Math.floor(r() * far.length), 1)[0];
+      const own = steadySpeed(b.wkg * b.mass * b.intensity, 0, this.params(b));
+      const faster = own > Math.max(p.v, 1) + 0.4;
+      const off = faster ? -(1000 + r() * (-BUBBLE[0] - 1100)) : 2100 + r() * (BUBBLE[1] - 2200);
+      b.d = p.d + off;
+      b.v = steadySpeed(b.wkg * b.mass * b.intensity, this.route.gradient(b.d), this.params(b));
+      b.draft = 0;
+      b.wasAhead = off > 0;
+      b.lateral = b.targetLateral = b.preferredLateral;
+    }
   }
 
   // ---- Adapting to the rider ------------------------------------------------------------------------
@@ -505,21 +611,48 @@ export class WorldSim {
 
   // ---- Drafting and steering ------------------------------------------------------------------------
 
-  computeDrafts() {
+  /** The riders (not ghosts) in order along the road: lap position in free ride, distance in a race. */
+  sortByPosition() {
+    const free = this.mode === 'free', L = this.L;
     const list = this.riders.filter((r) => !r.isGhost);
-    for (const a of list) {
+    for (const r of list) r._pos = free ? ((r.d % L) + L) % L : r.d;
+    list.sort((a, b) => a._pos - b._pos);
+    list.forEach((r, i) => (r._ord = i));
+    this.order = list;
+  }
+
+  /**
+   * Calls fn(other, gap) for riders ahead of `rider` by up to `reach` metres of sorted position (gap: how far
+   * ahead they are now, wrapped round the loop in free ride).
+   */
+  eachAhead(rider, reach, fn) {
+    const list = this.order;
+    if (!list || rider._ord == null || list[rider._ord] !== rider) return;
+    const n = list.length, free = this.mode === 'free', L = this.L;
+    for (let k = 1; k < n; k++) {
+      const j = rider._ord + k;
+      if (!free && j >= n) break;
+      const other = list[j % n];
+      let ahead = other._pos - rider._pos;
+      if (j >= n) ahead += L;
+      if (ahead > reach) break;
+      let gap = other.d - rider.d;
+      if (free) gap = ((gap % L) + L) % L;
+      fn(other, gap);
+    }
+  }
+
+  computeDrafts() {
+    for (const a of this.order) {
       let best = 0, ahead = 0;
-      for (const b of list) {
-        if (a === b) continue;
-        if (b.effects.some((e) => e.id === 'umbrella')) continue; // the Brolly stops anyone drafting
-        if (b.regular && b.name === 'Og Pog') continue; // nobody can hold Og Pog's wheel
-        let gap = b.d - a.d;
-        if (this.mode === 'free') gap = ((gap % this.L) + this.L) % this.L;
+      this.eachAhead(a, 14, (b, gap) => {
+        if (b.effects.some((e) => e.id === 'umbrella')) return; // the Brolly stops anyone drafting
+        if (b.regular && b.name === 'Og Pog') return; // nobody can hold Og Pog's wheel
         gap -= BIKE_LENGTH;
-        if (gap < -0.5 || gap > 12) continue;
+        if (gap < -0.5 || gap > 12) return;
         ahead += 1;
         best = Math.max(best, draftFraction(Math.max(0, gap), b.lateral - a.lateral, 1));
-      }
+      });
       const draftBoost = this.params(a).draftFactor;
       a.draft = Math.min(0.5, best * Math.min(1.25, 1 + 0.06 * Math.max(0, ahead - 1)) * draftBoost);
     }
@@ -541,15 +674,13 @@ export class WorldSim {
         }
       }
     }
-    // Someone right in front and we are faster: move out.
-    for (const other of this.riders) {
-      if (other === rider || other.isGhost) continue;
-      let gap = other.d - rider.d;
-      if (this.mode === 'free') gap = ((gap % this.L) + this.L) % this.L;
+    // Someone right in front and we are faster: move out. (Positions were sorted before anyone moved this step,
+    // so look a little further than 5 m.)
+    this.eachAhead(rider, 5 + 2 * Math.max(5, rider.v), (other, gap) => {
       if (gap > 0 && gap < 5 && Math.abs(other.lateral - target) < 0.75 && rider.v > other.v - 0.3) {
         target = other.lateral + (other.lateral > 0 ? -1.0 : 1.0);
       }
-    }
+    });
     target = Math.max(-half + 0.4, Math.min(half - 0.4, target));
     rider.targetLateral = target;
     const rate = 1.2 * dt;
@@ -614,7 +745,15 @@ export class WorldSim {
       const climb = Math.max(0, this.route.elevation(p.d) - this.route.elevation(prevD));
       this.events.push(...P.recordRiding(this.profile, { distance: p.moved, time: dt, climb, speed: p.v, drafting: p.draft > 0.1 }));
     }
-    // Overtakes: bots we were behind and are now ahead of.
+    // A jump along the road (not ridden): voids segment attempts, and passing everyone on the way is no overtake.
+    const jumped = this.lastPlayerD != null && Math.abs(prevD - this.lastPlayerD) > 0.5;
+    // Setting off: the nearest named rider says hello.
+    if (riding && !this.greeted && this.mode === 'free') {
+      this.greeted = true;
+      const near = this.riders.filter((b) => b.quips && !b.isPlayer && this.relativeD(b) > 3 && this.relativeD(b) < 60).sort((a, b) => this.relativeD(a) - this.relativeD(b))[0];
+      if (near) this.quip(near, 'chat');
+    }
+    // Overtakes: bots we were behind and are now ahead of. Characters say something as you pass them, or they pass you.
     for (const b of this.riders) {
       if (b === p || b.isGhost || b.pacer) continue;
       let rel = b.d - p.d;
@@ -624,10 +763,16 @@ export class WorldSim {
       }
       const ahead = rel > 0;
       if (b.wasAhead && !ahead && Math.abs(rel) < 20 && riding) this.events.push(...P.recordOvertake(this.profile));
+      if (b.quips && b.wasAhead != null && b.wasAhead !== ahead && Math.abs(rel) < 20 && riding && !jumped) this.quip(b, b.wasAhead ? 'passed' : 'passing');
+      // Riding along together for a while: they chat.
+      // (Only ahead of you, in view, so the bubble is over their head.)
+      if (b.quips && rel > 3 && rel < CHAT_RANGE && riding && !jumped) {
+        b.alongside = (b.alongside ?? 0) + dt;
+        if (b.alongside > CHAT_AFTER && this.quip(b, 'chat')) b.alongside = 0;
+      } else b.alongside = 0;
       b.wasAhead = ahead;
     }
-    // Segment attempts in progress: a jump along the road (not ridden) voids them; otherwise add this step.
-    const jumped = this.lastPlayerD != null && Math.abs(prevD - this.lastPlayerD) > 0.5;
+    // Segment attempts in progress: a jump along the road voids them; otherwise add this step.
     this.lastPlayerD = p.d;
     if (jumped) {
       for (const att of this.segmentState.values()) this.events.push({ type: 'segment-void', segment: att.seg, reason: 'jump' });
@@ -636,6 +781,8 @@ export class WorldSim {
     for (const att of this.segmentState.values()) this.trackAttempt(att, dt, hasPower, input);
     if (!(p.moved > 0)) return;
     const a = ((prevD % L) + L) % L, b = ((p.d % L) + L) % L;
+    // Where to carry on from next time, on courses ridden a bit at a time.
+    if (this.route.resumable && this.mode === 'free') (this.profile.resume ??= {})[this.route.id] = Math.round(b);
     const crossed = (x) => (a <= b ? x > a && x <= b : x > a || x <= b);
     // How far past x the rider is, and so when x was crossed (linear within the step).
     const past = (x) => (((b - x) % L) + L) % L;
@@ -703,6 +850,25 @@ export class WorldSim {
     });
   }
 
+  /**
+   * A character speaks: kind 'passed' (you went past them) or 'passing' (they went past you). Not too often, never
+   * the same line twice running; shown over their name for QUIP_SHOW seconds (rider.quip).
+   */
+  quip(rider, kind) {
+    const q = rider.quips;
+    const lines = kind === 'chat' ? q?.chat ?? [...(q?.passing ?? []), ...(q?.passed ?? [])] : q?.[kind];
+    if (!lines?.length) return false;
+    if (this.time - this.lastQuipAt < QUIP_GAP || this.time - (rider.quipAt ?? -1e9) < QUIP_COOLDOWN) return false;
+    let i = Math.floor(this.quipRandom() * lines.length);
+    if (lines.length > 1 && lines[i] === rider.lastQuip) i = (i + 1) % lines.length;
+    const text = lines[i];
+    rider.quip = { text, kind, until: this.time + QUIP_SHOW };
+    rider.lastQuip = text;
+    rider.quipAt = this.lastQuipAt = this.time;
+    this.events.push({ type: 'quip', rider: rider.name, riderId: rider.id, kind, text });
+    return true;
+  }
+
   finishLap() {
     const time = this.time - this.lapStart;
     const lap = this.route.segments[0];
@@ -721,7 +887,7 @@ export class WorldSim {
       this.lapSamples.push(this.L);
       (this.profile.ghosts ??= {})[this.route.id] = { time, samples: this.lapSamples.map((x) => Math.round(x * 10) / 10) };
     }
-    this.events.push(...P.grant(this.profile, this.route.world === 'york' ? 'york-lap' : 'dales-lap'));
+    this.events.push(...P.grant(this.profile, this.route.world === 'york' ? 'york-lap' : this.route.world === 'lakes' ? 'lakes-lap' : 'dales-lap'));
   }
 
   // ---- Segment attempts ----------------------------------------------------------------------------

@@ -94,7 +94,7 @@ export class Lidar {
               break;
             } catch (err) {
               if (attempt >= 3) throw new Error(`LIDAR: ${err.message}`);
-              await sleep(5000);
+              await sleep(/429/.test(err.message) ? 60000 * (attempt + 1) : 5000);
             }
           }
         }
