@@ -122,7 +122,7 @@ function effectiveFtp(app) {
 
 function newSim(app, { routeId, mode = 'free', race = null, startPacer = null }) {
   // Each ride in the Lakes gets a season of its own, picked at random.
-  if (routeId === 'lakes') G.season = SEASONS[Math.floor(Math.random() * SEASONS.length)];
+  if (routeId === 'lakes') G.season = (typeof window !== 'undefined' && window.__forceSeason) || SEASONS[Math.floor(Math.random() * SEASONS.length)];
   const r = ensureScene(routeId);
   G.sim = new WorldSim({
     route: r,

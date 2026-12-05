@@ -124,15 +124,17 @@ async function main() {
   };
 
   // ---- Steps from a JSON spec: {setup: [...steps], steps: [...]} where a step is {js, arg, wait, shot, power, log} ----
+  page.on('console', (m) => { if (m.type() === 'error' || /ERROR|shader/i.test(m.text())) console.log('console:', m.text().slice(0, 1500)); });
   const spec = JSON.parse(fs.readFileSync(args[0], 'utf8'));
   const out = path.resolve(args[1] || 'shots');
   fs.mkdirSync(out, { recursive: true });
   await waitFor(() => window.__spindownApp.trainer.state.kind === 'streaming', 30000);
-  await page.getByText('World', { exact: true }).click();
-  await sleep(1500);
-  if (!(await page.locator('.mcard').count())) await menu();
+  await W(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'World').click());
+  await waitFor(() => !!document.querySelector('.mcard') || [...document.querySelectorAll('button')].some((b) => /Menu/.test(b.textContent)), 120000);
+  if (!(await page.locator('.mcard').count())) await W(() => [...document.querySelectorAll('button')].find((b) => /Menu/.test(b.textContent)).click());
+  await waitFor(() => !!document.querySelector('.mcard'), 60000);
   if (spec.season) await W((s) => { window.__forceSeason = s; }, spec.season);
-  await page.locator('.mcard', { hasText: spec.card || 'Lake District' }).click();
+  await W((t) => [...document.querySelectorAll('.mcard')].find((b) => b.textContent.includes(t)).click(), spec.card || 'Lake District');
   await waitFor(() => window.__spindownWorld.sim && window.__spindownWorld.scene?.route, 60000);
   await sleep(4000);
   ctl.power = 220;

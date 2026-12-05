@@ -139,7 +139,8 @@ export function buildDales(route, data, q, opts = {}) {
     near: { texture: imageryTexture(images.near), rect: im.near ?? rectOf(mid) },
     far: { texture: imageryTexture(images.far), rect: im.far ?? rectOf(data.terrain.far) },
     walls: { texture: wallTex, rect: im.near ?? rectOf(mid) },
-    relief: data.relief ? { texture: reliefTex, rect: data.relief } : null,
+    // No LIDAR relief for the Lakes: light the land from the 10 m terrain instead, so gullies, crags and hollows show.
+    relief: data.relief ? { texture: reliefTex, rect: data.relief } : lakeland && data.terrain.near ? normalTexture((x, y) => terrain.grids[terrain.grids.length - 1].at(x, y), rectOf(data.terrain.near), 10) : null,
     farNormal: farN,
     classes,
     road: roadDistanceTexture(field),
@@ -185,7 +186,9 @@ export function buildDales(route, data, q, opts = {}) {
   // Banks are lit by their own shape (the survey's relief does not have the cut channel in it).
   const beckMats = { banks: null, bed: beckBedMaterial(), water: beckWaterMaterial(), far: null };
   beckMats.banks = bedMat;
-  beckMats.far = lakeMaterial();
+  // Far off, a fell beck is a dark, wet thread in its gill, not a mirror of the sky (which drew bright blue lines
+  // across the Lakes' fellsides).
+  beckMats.far = lakeland ? new THREE.MeshStandardMaterial({ color: '#1b2420', roughness: 0.5, metalness: 0, envMapIntensity: 0.3 }) : lakeMaterial();
   beckMats.far.polygonOffset = true;
   beckMats.far.polygonOffsetFactor = -3;
   beckMats.far.polygonOffsetUnits = -3;
@@ -756,7 +759,7 @@ export function buildDales(route, data, q, opts = {}) {
       }
     }
     rocks.sort((a, b) => a.pri - b.pri);
-    group.add(limestoneRocks(rocks.slice(0, cap), heightAt, q, r));
+    group.add(limestoneRocks(rocks.slice(0, cap), heightAt, q, r, lakeland ? '#5f615b' : '#d3d1c8')); // the Lakes: dark volcanic stone
   }
 
   mark("power+rocks");
@@ -828,7 +831,7 @@ export function buildDales(route, data, q, opts = {}) {
     p.rock = c === CLS.rock || c === CLS.pavement ? 0.25 + 0.75 * bare : slope > 0.75 ? 0.5 : 0;
     p.scree = c === CLS.scree ? 1 : 0;
     // Flat bare rock on the plateau is limestone pavement (as the ground shader has it).
-    p.pave = c === CLS.pavement || (c === CLS.rock && slope < 0.3) ? 1 : 0;
+    p.pave = !lakeland && (c === CLS.pavement || (c === CLS.rock && slope < 0.3)) ? 1 : 0; // no limestone in the Lakes
     // Soft rush: in the wet ground, and in patches in the flatter fields.
     const patch = hash2(Math.floor(x / 11), Math.floor(z / 11), 5);
     p.rushPatch = bd.d < bd.half + 4 ? 0.4 : c === CLS.wet ? 0.5 : p.field && slope < 0.18 && patch < 0.09 ? 0.35 * (1 - patch / 0.09) + 0.1 : 0;
@@ -837,7 +840,9 @@ export function buildDales(route, data, q, opts = {}) {
     p.bracken = slope > 0.14 && slope < 0.8 && (p.rough > 0.5 || (p.field && !p.high && bp < 0.22)) ? 0.4 : 0;
     return p;
   };
-  const cover = new GroundCover({ probe, q, rockMaterial: boulderMaterial() });
+  const rockMat = boulderMaterial();
+  if (lakeland) rockMat.color.set('#4e504b'); // dark Borrowdale volcanic stone, not white limestone
+  const cover = new GroundCover({ probe, q, rockMaterial: rockMat });
   group.add(cover.group);
 
   // ---- Start/finish arch and zone banners ----
@@ -977,7 +982,11 @@ function placeBuildings(data, heightAt, roadDistance, q, radius, setting = 'dale
     items.push({
       x: o.cx, y: lo + Math.min(0.5, (hi - lo) * 0.3), z: o.cz,
       rot: Math.atan2(-o.ax, -o.az),
-      w: o.long, d: Math.min(o.short, 14), h: Math.max(barn ? 4.2 : 5, b.h ?? 5.8) + (hi - lo) * 0.3,
+      // Lakeland farms and cottages are low, two storeys at most, under steep slate roofs (and the fells' exaggerated
+      // slopes must not stretch them into town houses).
+      w: o.long, d: Math.min(o.short, lakeland ? 10 : 14),
+      h: lakeland ? Math.min(barn ? 5 : 5.6, Math.max(barn ? 4.2 : 4.8, b.h ?? 5.2)) + Math.min(1.2, (hi - lo) * 0.3) : Math.max(barn ? 4.2 : 5, b.h ?? 5.8) + (hi - lo) * 0.3,
+      ridge: lakeland ? 'slate' : null,
       kind: barn ? 'barn' : lakeland && hsh > 0.45 ? 'render' : 'cottage',
       roof: lakeland ? 'slate' : barn || hsh < 0.55 ? 'stone' : 'slate',
       chimney: !barn,
@@ -1138,7 +1147,7 @@ function fieldGates(gates, groundAt, q) {
 }
 
 /** Pale grey limestone blocks, flattened and sunk into the turf, instanced in chunks. */
-function limestoneRocks(list, heightAt, q, r) {
+function limestoneRocks(list, heightAt, q, r, stone = '#d3d1c8') {
   const g = new THREE.IcosahedronGeometry(1, 1);
   const p = g.attributes.position;
   for (let i = 0; i < p.count; i++) {
@@ -1147,7 +1156,7 @@ function limestoneRocks(list, heightAt, q, r) {
     p.setXYZ(i, x * k, Math.max(-0.4, y) * k * (y > 0.55 ? 0.75 : 1), z * k);
   }
   g.computeVertexNormals();
-  const geo = C.mergeAll([C.shadeY(g, 0.62, 1.05, '#d3d1c8')], { colour: true, uv: false });
+  const geo = C.mergeAll([C.shadeY(g, 0.62, 1.05, stone)], { colour: true, uv: false });
   const qq = new THREE.Quaternion(), e = new THREE.Euler();
   const items = list.map((rk) => {
     e.set((r() - 0.5) * 0.15, r() * 6.28, (r() - 0.5) * 0.15);
