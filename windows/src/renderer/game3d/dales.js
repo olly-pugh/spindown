@@ -42,8 +42,16 @@ const W = (flat) => {
 // Ground classes in the raster.
 const CLS = { meadow: 1, heath: 2, rock: 3, pavement: 4, scree: 5, wet: 6, scrub: 7, yard: 8, quarry: 9, village: 10, wood: 11, water: 12, grass: 13 };
 
-export function buildDales(route, data, q) {
+/**
+ * opts (for the other upland worlds drawn the same way, the Lake District): {setting: 'dales'|'lakes', season:
+ * 'spring'|'summer'|'autumn'|'winter'|null, images: {near, far, relief} (URLs), archText, komId, label}.
+ */
+export function buildDales(route, data, q, opts = {}) {
   const t0 = performance.now();
+  const setting = opts.setting ?? 'dales';
+  const lakeland = setting === 'lakes';
+  const season = opts.season ?? null;
+  const images = { near: nearImageUrl, far: farImageUrl, relief: reliefUrl, ...(opts.images ?? {}) };
   const group = new THREE.Group();
   const field = new RouteField(route, { cell: 20, margin: 3000 });
   const tmp = {};
@@ -118,7 +126,7 @@ export function buildDales(route, data, q) {
   const im = data.imagery ?? {};
   const wallTex = wallLineTexture(data, im.near ?? rectOf(mid));
   // The land's shape for lighting: the 2 m LIDAR relief near the loop, 40 m normals from the terrain beyond.
-  const reliefTex = new THREE.TextureLoader().load(reliefUrl);
+  const reliefTex = new THREE.TextureLoader().load(images.relief);
   reliefTex.colorSpace = THREE.NoColorSpace;
   reliefTex.anisotropy = 4;
   const farN = normalTexture((x, y) => terrain.grids[0].at(x, y), rectOf(data.terrain.far), 40);
@@ -128,15 +136,18 @@ export function buildDales(route, data, q) {
     [CLS.heath]: [0, 0, 1, 0], [CLS.scrub]: [0, 0, 0.8, 0], [CLS.wet]: [0, 0, 0.9, 0], [CLS.wood]: [0, 0, 0.7, 0],
   });
   const landOpts = {
-    near: { texture: imageryTexture(nearImageUrl), rect: im.near ?? rectOf(mid) },
-    far: { texture: imageryTexture(farImageUrl), rect: im.far ?? rectOf(data.terrain.far) },
+    near: { texture: imageryTexture(images.near), rect: im.near ?? rectOf(mid) },
+    far: { texture: imageryTexture(images.far), rect: im.far ?? rectOf(data.terrain.far) },
     walls: { texture: wallTex, rect: im.near ?? rectOf(mid) },
     relief: data.relief ? { texture: reliefTex, rect: data.relief } : null,
     farNormal: farN,
     classes,
     road: roadDistanceTexture(field),
     layers: groundDetailArrays(),
-    saturation: 0.78, gamma: 0.8, gain: 1.95, tint: [1.05, 1.1, 0.32],
+    // The Lakes' fells are a darker, more muted olive green than the limestone dales.
+    ...(lakeland ? { saturation: 0.72, gamma: 0.82, gain: 1.6, tint: [1.0, 1.02, 0.42] } : { saturation: 0.78, gamma: 0.8, gain: 1.95, tint: [1.05, 1.1, 0.32] }),
+    season: seasonUniform(season),
+    lakeland,
     detail: q.cover ?? 1, // photo detail: 0 low, 1 medium, 2 high (see ground.js LAND_DETAIL)
   };
   const ground = landMaterial(landOpts, { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
@@ -534,7 +545,19 @@ export function buildDales(route, data, q) {
       group.add(m);
     }
   }
-  const road = new THREE.Mesh(C.ribbon(route, { left: -ROAD_HALF, right: ROAD_HALF, lift: 0.04, uvLength: 9 }), C.roadMaterial({ centreLine: false, edgeLines: false, tone: '#6b6a66' }));
+  // Where the loop rides a stretch of road a second time (data.route.overlap: [from, to] of the second pass), the
+  // road is laid once, so the two surfaces do not fight.
+  const roadSpans = [];
+  {
+    let at = 0;
+    for (const [f, t] of [...(data.route.overlap ?? [])].sort((x, y) => x[0] - y[0])) {
+      if (f - at > 4) roadSpans.push([at, f + 1]);
+      at = Math.max(at, t - 1);
+    }
+    if (route.length - at > 4) roadSpans.push([at, route.length]);
+  }
+  const roadGeo = roadSpans.length === 1 ? C.ribbon(route, { left: -ROAD_HALF, right: ROAD_HALF, lift: 0.04, uvLength: 9 }) : mergeGeometries(roadSpans.map(([from, to]) => C.ribbon(route, { left: -ROAD_HALF, right: ROAD_HALF, lift: 0.04, uvLength: 9, from, to })), false);
+  const road = new THREE.Mesh(roadGeo, C.roadMaterial({ centreLine: false, edgeLines: false, tone: '#6b6a66' }));
   road.receiveShadow = true;
   group.add(road);
 
@@ -630,7 +653,7 @@ export function buildDales(route, data, q) {
     };
     add(data.walls ?? [], true, segs, wallR);
     add(data.hedges ?? [], true, hedgeSegs, wallR);
-    group.add(C.linear(segs, 'wall', { shadows: q.shadows, maxDistance: Math.max(600, wallR * 0.75), q, gates: false }));
+    group.add(C.linear(segs, 'wall', { shadows: q.shadows, maxDistance: Math.max(600, wallR * 0.75), q, gates: false, tone: lakeland ? 'slate' : 'limestone' }));
     if (hedgeSegs.length) group.add(C.linear(hedgeSegs, 'hedge', { shadows: q.shadows, q }));
     group.userData.wallSegments = segs.length;
     // The gates themselves, where a wall passed through them and the road is near enough to see them.
@@ -653,7 +676,7 @@ export function buildDales(route, data, q) {
 
   mark("walls");
   // ---- Buildings: every OSM footprint near the loop, as stone cottages and field barns ----
-  const houses = placeBuildings(data, heightAt, roadDistance, q, sceneryR * 3);
+  const houses = placeBuildings(data, heightAt, roadDistance, q, sceneryR * 3, setting);
   group.add(houses);
   group.userData.buildings = houses.userData.count;
 
@@ -697,7 +720,7 @@ export function buildDales(route, data, q) {
     spots.sort((a, b) => a.pri - b.pri);
     const cap = q.maxTrees;
     const placements = spots.slice(0, cap).map((s) => ({ x: s.x, z: s.z, y: groundAt(s.x, s.z), kind: s.kind, s: s.s, rot: r() * 6.28, hue: r() - 0.5, sx: 0.85 + r() * 0.3, sy: 0.85 + r() * 0.35 }));
-    group.add(C.trees(placements, { shadows: q.shadows, maxDistance: 2600, q }));
+    group.add(C.trees(placements, { shadows: q.shadows, maxDistance: 2600, q, setting: lakeland ? 'lakes' : 'dales', season }));
     group.userData.trees = placements.length;
   }
 
@@ -754,13 +777,13 @@ export function buildDales(route, data, q) {
         sheep.push({ x, z, y: groundAt(x, z), rot: r() * 6.28, s: r() < 0.2 ? 0.55 + r() * 0.1 : 0.9 + r() * 0.25 });
       }
     }
-    group.add(sheepMesh(sheep));
+    group.add(sheepMesh(sheep, lakeland));
   }
 
   // ---- Spectators: the steep ramps of Cove Road and the start in the village ----
   {
     const pts = [];
-    const kom = route.segments.find((s) => s.id === 'cove');
+    const kom = route.segments.find((s) => s.id === (opts.komId ?? 'cove'));
     const add = (from, to, every) => {
       for (let d = from; d < to; d += every) {
         for (const s of [-1, 1]) {
@@ -777,7 +800,7 @@ export function buildDales(route, data, q) {
   }
 
   // ---- Ground cover near the camera: verge grass, tussocks, rushes, bracken, boulders (groundcover.js) ----
-  const imgNear = new ImagerySampler(nearImageUrl, im.near ?? rectOf(mid), landOpts, () => cover.reset());
+  const imgNear = new ImagerySampler(images.near, im.near ?? rectOf(mid), landOpts, () => cover.reset());
   const fallbackGreen = [0.05, 0.11, 0.025, 0.08];
   const probeCol = [0, 0, 0, 0];
   const probeBeck = {};
@@ -818,7 +841,7 @@ export function buildDales(route, data, q) {
   group.add(cover.group);
 
   // ---- Start/finish arch and zone banners ----
-  group.add(C.arch(route, 0, 'SPINDOWN · MALHAM', { width: 2 * ROAD_HALF + 1.6 }));
+  group.add(C.arch(route, 0, opts.archText ?? 'SPINDOWN · MALHAM', { width: 2 * ROAD_HALF + 1.6 }));
   for (const s of route.zones) {
     group.add(C.arch(route, s.from, s.kind === 'kom' ? `▲ ${s.name.toUpperCase()}` : `⚡ ${s.name.toUpperCase()}`, { width: 2 * ROAD_HALF + 1.6, colour: s.kind === 'kom' ? '#b3261e' : '#0a6cc2' }));
     group.add(C.arch(route, s.to, 'FINISH ▸', { width: 2 * ROAD_HALF + 1.6, colour: '#333' }));
@@ -853,11 +876,24 @@ export function buildDales(route, data, q) {
     view.sky.scale.setScalar(view.camera.far * 0.9);
   };
   const ms = Math.round(performance.now() - t0);
-  console.log(`[world] Malham built in ${ms} ms (materials ${Math.round(tMat - t0)}, scenery ${Math.round(tScene - tMat)} ${JSON.stringify(tm)}, terrain warm-up ${Math.round(tWarm - tScene)}): ${tiles.length} terrain tiles, ${group.userData.wallSegments} wall segments, ${group.userData.trees} trees, ${group.userData.buildings} buildings`);
+  console.log(`[world] ${opts.label ?? 'Malham'} built in ${ms} ms (materials ${Math.round(tMat - t0)}, scenery ${Math.round(tScene - tMat)} ${JSON.stringify(tm)}, terrain warm-up ${Math.round(tWarm - tScene)}): ${tiles.length} terrain tiles, ${group.userData.wallSegments} wall segments, ${group.userData.trees} trees, ${group.userData.buildings} buildings`);
   return { group, heightAt, roadHalf: ROAD_HALF, update, atmosphere, buildingCount: group.userData.buildings, buildMs: ms, debug: { tiles, lastCam: () => lastCam, becks, scars } };
 }
 
 // ---- Helpers ---------------------------------------------------------------------------------------------
+
+/**
+ * The land shader's season: [snow line (m, world height), snow cover 0..1, autumn bracken 0..1, spring freshness
+ * 0..1]. Summer (and the Dales) is all zero: the imagery as it is.
+ */
+export function seasonUniform(season) {
+  switch (season) {
+    case 'winter': return [430, 1, 0, 0];
+    case 'autumn': return [9999, 0, 1, 0];
+    case 'spring': return [9999, 0, 0.15, 1];
+    default: return [9999, 0, 0, 0];
+  }
+}
 
 /** Adds points so no segment of a flat [x, z, ...] polyline is longer than `step`. */
 function densify(pts, step) {
@@ -918,9 +954,11 @@ function orientedRect(ring) {
  * real ring is passed along as `footprint`). Houses in Malham are limestone and gritstone under stone-flag or
  * slate roofs; field barns ("laithes") are rubble stone with stone roofs.
  */
-function placeBuildings(data, heightAt, roadDistance, q, radius) {
+function placeBuildings(data, heightAt, roadDistance, q, radius, setting = 'dales') {
   const items = [];
-  const stones = ['#f3efe6', '#e9e4d8', '#f7f3ea', '#dedad0', '#ece6da'];
+  const lakeland = setting === 'lakes';
+  // Lakeland: grey-green slate stone (Borrowdale volcanics, Skiddaw slate) or whitewashed render, slate roofs.
+  const stones = lakeland ? ['#a3a69c', '#959a92', '#aeb0a6', '#8f938c', '#9ea196'] : ['#f3efe6', '#e9e4d8', '#f7f3ea', '#dedad0', '#ece6da'];
   for (const b of data.buildings ?? []) {
     if (b.k === 'ruin') continue;
     const ring = W(b.p);
@@ -940,11 +978,11 @@ function placeBuildings(data, heightAt, roadDistance, q, radius) {
       x: o.cx, y: lo + Math.min(0.5, (hi - lo) * 0.3), z: o.cz,
       rot: Math.atan2(-o.ax, -o.az),
       w: o.long, d: Math.min(o.short, 14), h: Math.max(barn ? 4.2 : 5, b.h ?? 5.8) + (hi - lo) * 0.3,
-      kind: barn ? 'barn' : b.k === 'chapel' ? 'cottage' : 'cottage',
-      roof: barn || hsh < 0.55 ? 'stone' : 'slate',
+      kind: barn ? 'barn' : lakeland && hsh > 0.45 ? 'render' : 'cottage',
+      roof: lakeland ? 'slate' : barn || hsh < 0.55 ? 'stone' : 'slate',
       chimney: !barn,
       storey: barn ? 5.5 : 2.8,
-      tint: stones[Math.floor(hsh * stones.length)],
+      tint: lakeland && hsh > 0.45 && !barn ? ['#f6f4ee', '#efece4', '#f9f8f3'][Math.floor(hsh * 30) % 3] : stones[Math.floor(hsh * stones.length)],
       gableTint: '#e9e3d6',
       footprint: ring,
       name: b.n,
@@ -1121,7 +1159,8 @@ function limestoneRocks(list, heightAt, q, r) {
 }
 
 /** Swaledale sheep: woolly bodies, black faces with pale muzzles, ears and thin black legs. */
-function sheepMesh(list) {
+/** Sheep: Swaledales in the Dales; in the Lakes, Herdwicks (grey-brown fleece, white faces and legs). */
+function sheepMesh(list, herdwick = false) {
   const wool = new THREE.IcosahedronGeometry(0.55, 1);
   {
     const p = wool.attributes.position;
@@ -1133,13 +1172,14 @@ function sheepMesh(list) {
   }
   wool.scale(0.72, 0.62, 1.12).translate(0, 0.72, 0.03);
   const parts = [
-    C.shadeY(wool, 0.72, 1.06, '#efeadc'),
-    C.tint(new THREE.SphereGeometry(0.19, 8, 6).scale(0.78, 0.92, 1.25).translate(0, 0.9, -0.66), '#26221f'),
+    C.shadeY(wool, 0.72, 1.06, herdwick ? '#7b746c' : '#efeadc'),
+    C.tint(new THREE.SphereGeometry(0.19, 8, 6).scale(0.78, 0.92, 1.25).translate(0, 0.9, -0.66), herdwick ? '#e7e2d8' : '#26221f'),
     C.tint(new THREE.SphereGeometry(0.1, 6, 5).scale(0.85, 0.8, 1).translate(0, 0.84, -0.86), '#d9d2c2'), // pale muzzle
-    C.tint(new THREE.SphereGeometry(0.2, 7, 5).scale(0.9, 0.7, 0.8).translate(0, 0.98, -0.5), '#efeadc'), // woolly topknot
+    C.tint(new THREE.SphereGeometry(0.2, 7, 5).scale(0.9, 0.7, 0.8).translate(0, 0.98, -0.5), herdwick ? '#8a847b' : '#efeadc'), // woolly topknot
   ];
-  for (const s of [-1, 1]) parts.push(C.tint(new THREE.SphereGeometry(0.07, 5, 4).scale(1.5, 0.5, 0.8).translate(s * 0.2, 0.97, -0.6), '#26221f')); // ears
-  for (const [x, z] of [[-0.19, -0.36], [0.19, -0.36], [-0.19, 0.4], [0.19, 0.4]]) parts.push(C.tint(new THREE.CylinderGeometry(0.045, 0.035, 0.46, 5).translate(x, 0.22, z), '#26221f'));
+  const dark = herdwick ? '#d8d2c6' : '#26221f';
+  for (const s of [-1, 1]) parts.push(C.tint(new THREE.SphereGeometry(0.07, 5, 4).scale(1.5, 0.5, 0.8).translate(s * 0.2, 0.97, -0.6), dark)); // ears
+  for (const [x, z] of [[-0.19, -0.36], [0.19, -0.36], [-0.19, 0.4], [0.19, 0.4]]) parts.push(C.tint(new THREE.CylinderGeometry(0.045, 0.035, 0.46, 5).translate(x, 0.22, z), dark));
   const geo = C.mergeAll(parts, { colour: true, uv: false });
   const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const items = list.map((sh) => {

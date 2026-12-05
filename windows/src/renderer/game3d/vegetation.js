@@ -855,6 +855,14 @@ function pickSpecies(p, setting) {
     return t < 0.32 ? 'lime' : t < 0.5 ? 'sycamore' : t < 0.66 ? 'birch' : t < 0.8 ? 'oak' : t < 0.92 ? 'ash' : 'hawthorn';
   }
   const small = (p.s ?? 1) < 0.85;
+  if (setting === 'lakes') {
+    // Lakeland: sessile oak woods (Borrowdale's rainforest), birch on the fellsides, ash and sycamore round the
+    // farms, hawthorn scattered on the open ground.
+    if (small && h < 0.4) return p.y > 200 ? 'hawthorn' : 'birch';
+    const main = patch < 0.45 ? 'oak' : patch < 0.65 ? 'birch' : patch < 0.82 ? 'sycamore' : 'ash';
+    if (h < 0.6) return main;
+    return h < 0.72 ? 'oak' : h < 0.82 ? 'birch' : h < 0.9 ? 'sycamore' : h < 0.95 ? 'ash' : 'hawthorn';
+  }
   if (small && h < 0.55) return 'hawthorn';
   const main = patch < 0.34 ? 'ash' : patch < 0.62 ? 'sycamore' : patch < 0.82 ? 'oak' : 'hawthorn';
   if (h < 0.62) return main;
@@ -892,8 +900,13 @@ export function buildTrees(placements, opts = {}) {
   const { bark: barkMat, leaves: leafMat, leafDepth, impostor: impMat } = treeMaterials(level);
 
   // Choose each tree's template first, to size the batches to what is used.
-  const chosen = placements.map((p) => {
+  const season = opts.season ?? 'summer';
+  const conifer = new Set(['spruce', 'pine']);
+  const bare = new Uint8Array(n);
+  const chosen = placements.map((p, i) => {
     const sp = pickSpecies(p, setting);
+    // Winter: the broadleaves stand bare (a few hawthorns and oaks keep a brown cast of dead leaves on the impostor).
+    if (season === 'winter' && !conifer.has(sp)) bare[i] = 1;
     const list = lib.bySpecies[sp];
     let t = list[Math.floor(hash2(Math.round(p.x * 5), Math.round(p.z * 5), 93) * list.length)];
     // Hawthorns are windswept on open, high ground and grow upright in sheltered valleys and town.
@@ -936,6 +949,7 @@ export function buildTrees(placements, opts = {}) {
     const hue = p.hue ?? 0;
     c.setRGB(1 + hue * 0.12, 1 + hue * 0.06, 1 - hue * 0.1);
     c.multiplyScalar(0.94 + 0.12 * hash2(Math.round(p.x * 11), Math.round(p.z * 11), 96));
+    seasonTint(c, season, conifer.has(t.species ?? '') || p.kind === 'conifer', hash2(Math.round(p.x * 13), Math.round(p.z * 13), 97), bare[i]);
     const bi = barkMesh.addInstance(id.bark[1]);
     barkMesh.setMatrixAt(bi, m);
     barkMesh.setVisibleAt(bi, false);
@@ -981,7 +995,7 @@ export function buildTrees(placements, opts = {}) {
       leafMesh.setGeometryIdAt(li, id.leaves[L]);
     }
     barkMesh.setVisibleAt(bi, L <= 1);
-    leafMesh.setVisibleAt(li, L <= 1);
+    leafMesh.setVisibleAt(li, L <= 1 && !bare[i]);
     impMesh.setVisibleAt(ii, L === 2);
     lvl[i] = L;
   };
@@ -1016,7 +1030,7 @@ export function buildTrees(placements, opts = {}) {
   // Only the full-detail trees near the camera cast shadows: the mid-distance trees are left out of the shadow
   // draw lists (their alpha-tested leaf cards were the costliest thing in the shadow map), as are the impostors.
   const castOnly = (mesh, slot, on) => {
-    for (let i = 0; i < n; i++) if (lvl[i] === 1) mesh.setVisibleAt(inst[i * 3 + slot], on);
+    for (let i = 0; i < n; i++) if (lvl[i] === 1 && !(slot === 1 && bare[i])) mesh.setVisibleAt(inst[i * 3 + slot], on);
   };
   for (const [mesh, slot] of [[barkMesh, 0], [leafMesh, 1], [impMesh, 2]]) {
     const before = mesh.onBeforeRender, shadow = mesh.onBeforeShadow;
@@ -1038,6 +1052,24 @@ export function buildTrees(placements, opts = {}) {
   group.userData.setting = setting;
   group.userData.libraryMs = lib.ms;
   return group;
+}
+
+/**
+ * Leaf colour for the season (multiplied into the leaf texture): autumn oranges, golds and russets (birch yellow,
+ * oak bronze), the fresh yellow-green of spring, and in winter the impostor of a bare tree drawn as a grey-brown
+ * haze of twigs.
+ */
+function seasonTint(c, season, conifer, h, bare) {
+  if (conifer || season === 'summer') return;
+  if (season === 'autumn') {
+    const palette = [[1.9, 1.05, 0.32], [1.75, 1.35, 0.35], [1.55, 0.75, 0.3], [1.3, 1.15, 0.45], [1.05, 1.0, 0.6]];
+    const [r, g, b] = palette[Math.floor(h * palette.length)];
+    c.setRGB(c.r * r, c.g * g, c.b * b);
+  } else if (season === 'spring') {
+    c.setRGB(c.r * 1.12, c.g * 1.22, c.b * 0.72);
+  } else if (season === 'winter' && bare) {
+    c.setRGB(0.85 + h * 0.1, 0.72 + h * 0.08, 0.62);
+  }
 }
 
 /** Cast-iron tree grates, 1.2 m square with a frame and slots, at placements [{x, y, z, rot}]. */

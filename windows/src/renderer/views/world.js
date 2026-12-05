@@ -10,7 +10,7 @@ import * as Format from '../../core/format.js';
 import * as Lakes from '../../core/lakes.js';
 import { WorldScene } from '../game3d/scene.js';
 import { GameAudio } from '../game3d/audio.js';
-import { makeDales, makeYork } from '../../core/world/worlds.js';
+import { makeDales, makeYork, makeLakes } from '../../core/world/worlds.js';
 import { WorldSim, RACE_PRESETS, raceFieldSize } from '../../core/world/sim.js';
 import * as P from '../../core/world/progression.js';
 import { ITEMS, ACHIEVEMENTS, CHALLENGES, POWERUPS, TIERS, MAX_LEVEL, PACERS } from '../../core/world/content.js';
@@ -20,6 +20,7 @@ import { routeLatLon } from '../../core/world/geo.js';
 import { worldRideInfo } from '../../core/worldride.js';
 import yorkData from '../game3d/data/york.json';
 import dalesData from '../game3d/data/dales.json';
+import lakesData from '../game3d/data/lakes.json';
 
 // ---- Long-lived game state (kept across tab switches) ---------------------------------------------------
 const G = {
@@ -45,9 +46,22 @@ const G = {
 if (typeof window !== 'undefined') window.__spindownWorld = G;
 
 function route(id) {
-  if (!G.routes[id]) G.routes[id] = id === 'york' ? makeYork(yorkData) : makeDales(dalesData);
+  if (!G.routes[id]) G.routes[id] = id === 'york' ? makeYork(yorkData) : id === 'lakes' ? makeLakes(lakesData) : makeDales(dalesData);
   return G.routes[id];
 }
+
+/** The map data for a world. */
+const dataFor = (world) => (world === 'york' ? yorkData : world === 'lakes' ? lakesData : dalesData);
+const COURSE_IDS = ['york', 'dales', 'lakes'];
+
+/** The Lake District comes in a season picked at random for each ride. */
+export const SEASONS = ['spring', 'summer', 'autumn', 'winter'];
+const SEASON_TEXT = {
+  spring: ['Spring in the Lakes', 'Fresh green leaves, lambs in the fields and bluebells under the oaks'],
+  summer: ['Summer in the Lakes', 'Deep green fells and long light over the water'],
+  autumn: ['Autumn in the Lakes', 'Russet bracken on the fellsides and the oaks turning gold'],
+  winter: ['Winter in the Lakes', 'Snow on the tops, bare trees and frost in the valleys'],
+};
 
 let toastID = 1;
 function toast(kind, title, text = '', ttl = 4.5) {
@@ -93,8 +107,9 @@ function ensureScene(routeId) {
     G.scene.cameraMode = G.profile.settings.camera ?? 'chase';
   }
   const r = route(routeId);
-  if (G.scene.route !== r) {
-    G.scene.setWorld(r, r.world === 'york' ? yorkData : dalesData);
+  const season = r.world === 'lakes' ? G.season ?? 'summer' : null;
+  if (G.scene.route !== r || G.scene.season !== season) {
+    G.scene.setWorld(r, dataFor(r.world), { season });
     G.scene.setAtmosphere(G.profile.settings.timeOfDay, G.profile.settings.weather);
   }
   return r;
@@ -106,6 +121,8 @@ function effectiveFtp(app) {
 }
 
 function newSim(app, { routeId, mode = 'free', race = null, startPacer = null }) {
+  // Each ride in the Lakes gets a season of its own, picked at random.
+  if (routeId === 'lakes') G.season = SEASONS[Math.floor(Math.random() * SEASONS.length)];
   const r = ensureScene(routeId);
   G.sim = new WorldSim({
     route: r,
@@ -116,8 +133,10 @@ function newSim(app, { routeId, mode = 'free', race = null, startPacer = null })
     seed: Math.floor(Math.random() * 1e6),
     botCount: qualityFor(G.profile) === 'low' ? 12 : 22,
     startPacer,
+    startAt: mode === 'free' && r.resumable ? G.profile.resume?.[r.id] ?? 0 : 0,
   });
   G.startD = G.sim.player.d;
+  if (routeId === 'lakes') toast('season', ...SEASON_TEXT[G.season], 7);
   G.rideClock = 0;
   G.raceXP = 0;
   resetSegmentHud();
@@ -389,7 +408,7 @@ function MainMenu({ app, onFreeRide, onRace, onWorkouts, open }) {
     prof.settings.startPacer = w;
     scheduleSave(app.api);
   };
-  const york = route('york'), dales = route('dales');
+  const york = route('york'), dales = route('dales'), lakes = route('lakes');
   const u = app.settings.get('units');
   const card = (r, img) => html`<button class="mcard" onClick=${() => onFreeRide(r.id)}>
     <div class="art ${img}"></div>
@@ -398,14 +417,16 @@ function MainMenu({ app, onFreeRide, onRace, onWorkouts, open }) {
   </button>`;
   return html`<div class="world-menu">
     <div class="menu-head">
-      <div><div class="brand-title">Spindown World</div><div class="muted">Ride York's real streets and the Yorkshire Dales. Your trainer is your engine.</div></div>
+      <div><div class="brand-title">Spindown World</div><div class="muted">Ride York's real streets, the Yorkshire Dales and the Lake District. Your trainer is your engine.</div></div>
       <div class="spacer"></div>
       <div style="min-width:320px"><${XPBar} profile=${prof} /></div>
     </div>
-    <div class="menu-grid">
+    <div class="menu-grid three">
       ${card(york, 'york')}
       ${card(dales, 'dales')}
+      ${card(lakes, 'lakes')}
     </div>
+    ${prof.resume?.lakes > 50 ? html`<div class="small muted" style="margin:6px 4px 0">Lake District: you carry on from ${Format.distance(prof.resume.lakes, u)} ${Format.distanceUnit(u)} next time. <button class="btn" style="margin-left:6px" onClick=${() => { prof.resume.lakes = 0; scheduleSave(app.api); }}>Start from Keswick instead</button></div>` : null}
     <div class="pacer-pick">
       <span class="small muted">Start next to a pacer:</span>
       <button class=${pacer == null ? 'on' : ''} onClick=${() => pick(null)}>None</button>
@@ -471,7 +492,7 @@ function ProgressPanel({ app, onClose }) {
   const prof = G.profile;
   const u = app.settings.get('units');
   const s = prof.stats;
-  const routes = ['york', 'dales'].map(route);
+  const routes = COURSE_IDS.map(route);
   return html`<${Modal} title="Progress" size="wide" onClose=${onClose}>
     <${XPBar} profile=${prof} />
     <div class="stat-grid">
@@ -614,7 +635,7 @@ export function WorldView({ app, openSensors }) {
     if (!ready || failure) return;
     let raf = 0, last = performance.now(), hudAt = 0, frames = 0, fpsAt = performance.now(), slowSince = null;
     try {
-      if (!G.sim) newSim(app, { routeId: G.profile.lastRoute === 'dales' ? 'dales' : 'york' });
+      if (!G.sim) newSim(app, { routeId: COURSE_IDS.includes(G.profile.lastRoute) ? G.profile.lastRoute : 'york' });
       else ensureScene(G.sim.route.id);
       holder.current.appendChild(G.canvas);
     } catch (e) {
@@ -650,6 +671,11 @@ export function WorldView({ app, openSensors }) {
         if (G.workout && session.phase === 'recording') G.workoutElapsed += real * G.timeScale;
         for (const e of events) handleEvent(app, e);
         if (events.some((e) => e.type !== 'xp')) scheduleSave(app.api);
+        // A course you carry on along: keep where you are saved (every 10 s while riding).
+        else if (sim.route.resumable && power != null && now - (G.resumeSavedAt ?? 0) > 10000) {
+          G.resumeSavedAt = now;
+          scheduleSave(app.api);
+        }
         const scene = G.scene;
         scene.resize();
         scene.syncRiders(sim);
@@ -917,7 +943,7 @@ function worldLink(app, root) {
     position() {
       const sim = G.sim;
       if (!sim || G.failure || !(performance.now() - (G.lastFrameAt ?? -1e9) < 2500)) return null;
-      const data = sim.route.world === 'york' ? yorkData : dalesData;
+      const data = dataFor(sim.route.world);
       if (!data?.origin) return null;
       return routeLatLon(sim.route, data.origin, sim.player.d, sim.player.lateral ?? 0);
     },

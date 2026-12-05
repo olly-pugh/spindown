@@ -1,4 +1,4 @@
-// The courses: Malham in the Yorkshire Dales and York, both built from OpenStreetMap and open terrain data.
+// The courses: Malham in the Yorkshire Dales, York and the Lake District, all built from OpenStreetMap and open terrain data.
 // Each course has segments (speed zones, climbs, the lap), checkpoints for live PR deltas, power-up spots
 // and landmarks for on-screen banners.
 import { Route } from './route.js';
@@ -121,6 +121,150 @@ export function makeDales(data) {
       { id: 'village-sprint', name: 'Malham Village Sprint', kind: 'zone', from: 20, to: Math.min(340, komFrom - 40) },
       { id: 'cove', name: 'Cove Road', kind: 'kom', from: komFrom, to: komTo },
       { id: 'moor-trap', name: 'Malham Moor Speed Trap', kind: 'zone', from: trap, to: trap + 400 },
+      ...timed,
+    ],
+  });
+}
+
+// ---- The Lake District: Borrowdale, Honister and Newlands --------------------------------------------
+//
+// A real loop from Keswick (data from scripts/build-lakes.mjs: OpenStreetMap roads, LIDAR road heights): out to
+// Portinscale, the lane past Lingholm and under Cat Bells along Derwentwater, Grange, up Borrowdale through
+// Rosthwaite and Seatoller, over Honister Pass, down past Gatesgarth along Buttermere, up from Buttermere village to
+// Newlands Hause, down Keskadale and the Newlands valley through Stair and Little Braithwaite, and back over the
+// Derwent into Keswick. The fells around it are drawn steeper than life; the road's own gradients are real.
+
+/** The highest point of the road between two distances: {at, y}. */
+function summit(route, from, to) {
+  let at = from, y = -Infinity;
+  for (let d = from; d <= to; d += 5) if (route.elevation(d) > y) [at, y] = [d, route.elevation(d)];
+  return { at, y };
+}
+
+/** The lowest point of the road between two distances: {at, y}. */
+function lowest(route, from, to) {
+  let at = from, y = Infinity;
+  for (let d = from; d <= to; d += 5) if (route.elevation(d) < y) [at, y] = [d, route.elevation(d)];
+  return { at, y };
+}
+
+export function makeLakes(data) {
+  if (!data?.route) throw new Error('makeLakes needs the Lake District map data (src/renderer/game3d/data/lakes.json)');
+  const points = yorkWorldPoints(data.route.points);
+  const cum = [0];
+  for (let i = 2; i < points.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1]));
+  const elev = data.route.elev;
+  const elevation = (d) => {
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] <= d) lo = mid;
+      else hi = mid;
+    }
+    const f = cum[hi] > cum[lo] ? Math.min(1, Math.max(0, (d - cum[lo]) / (cum[hi] - cum[lo]))) : 0;
+    return (elev[lo] + (elev[hi] - elev[lo]) * f) / 10;
+  };
+  const route = new Route({ id: 'lakes', name: 'Honister and Newlands', points, elevation, step: 2 });
+  route.version = `lakes-${Math.round(route.length)}`;
+  // Ridden a bit at a time: each free ride carries on from where the last one stopped.
+  route.resumable = true;
+  const L = route.length;
+  const wp = (name, fb) => data.route.waypoints?.find((w) => w.n === name)?.at ?? fb * L;
+
+  // The two passes: Honister (the highest point of the loop, from its foot in Seatoller) and Newlands Hause.
+  const seatoller = wp('Seatoller', 0.39);
+  const honister = summit(route, seatoller, wp('Gatesgarth', 0.54));
+  const honFoot = lowest(route, wp('Rosthwaite', 0.34), honister.at - 500);
+  const buttermere = wp('Buttermere', 0.66);
+  const hause = summit(route, buttermere, wp('Keskadale', 0.75) + 400);
+  const hauseFoot = lowest(route, buttermere - 300, hause.at - 300);
+  const komOf = (foot, top, len) => {
+    let from = foot.at, best = -Infinity;
+    for (let d = foot.at; d + len <= top.at; d += 10) {
+      const gain = route.elevation(d + len) - route.elevation(d);
+      if (gain > best) [best, from] = [gain, d];
+    }
+    return { from, to: from + len, grade: best / len };
+  };
+  const honKom = komOf(honFoot, honister, Math.min(1500, honister.at - honFoot.at - 20));
+  const hauseKom = komOf(hauseFoot, hause, Math.min(1200, hause.at - hauseFoot.at - 20));
+
+  const feature = (re, kinds = null) => (data.names ?? []).find((n) => re.test(n.n) && (!kinds || kinds.includes(n.k))) ?? null;
+  const near = (f, max = 2500) => {
+    if (!f) return null;
+    const n = route.nearest(f.x, -f.y);
+    if (n.distance > max) return null;
+    const p = route.position(n.along);
+    const side = (f.x - p.x) * Math.cos(p.heading) + (-f.y - p.z) * Math.sin(p.heading) > 0 ? 'right' : 'left';
+    return { at: n.along, side, distance: n.distance };
+  };
+  const catbells = near(feature(/^Cat ?Bells$/, ['peak', 'hill']));
+  const derwent = near(feature(/^Derwent ?[Ww]ater$/, ['water']), 1500);
+  const castleCrag = near(feature(/^Castle Crag$/, ['peak', 'hill']));
+  const fleetwith = near(feature(/^Fleetwith Pike$/, ['peak', 'hill']), 3000);
+  const buttermereLake = near(feature(/^Buttermere$/, ['water']), 1500);
+  const mossForce = near(feature(/^Moss Force$/, ['waterfall']), 1500);
+  const causey = near(feature(/^Causey Pike$/, ['peak', 'hill']), 3000);
+  const skiddaw = near(feature(/^Skiddaw$/, ['peak', 'hill']), 9000);
+  const pct = (g) => Math.round(g * 100);
+  const landmarks = [
+    { at: 0, name: 'Keswick', text: 'Keswick: out past the Moot Hall to the Derwent' },
+    { at: wp('Lingholm', 0.08) - 300, name: 'Portinscale', text: 'Portinscale, then the lane past Nichol End and Lingholm' },
+    catbells && { at: catbells.at, name: 'Cat Bells', text: `Cat Bells rising steeply on your ${catbells.side}` },
+    derwent && { at: wp('Manesty', 0.17), name: 'Derwentwater', text: 'Derwentwater below, and Borrowdale ahead' },
+    { at: wp('Grange', 0.2), name: 'Grange', text: 'Grange-in-Borrowdale and its double-arched bridge' },
+    castleCrag && { at: castleCrag.at, name: 'Castle Crag', text: `Castle Crag guarding the Jaws of Borrowdale on your ${castleCrag.side}` },
+    { at: wp('Rosthwaite', 0.31), name: 'Rosthwaite', text: 'Rosthwaite: whitewashed farms under the fells' },
+    { at: seatoller, name: 'Seatoller', text: 'Seatoller: the foot of Honister Pass' },
+    { at: honKom.from, name: 'Honister Pass', text: `Honister Pass: ${(honKom.to - honKom.from) / 1000 > 0.95 ? ((honKom.to - honKom.from) / 1000).toFixed(1) + ' km' : Math.round(honKom.to - honKom.from) + ' m'} at ${pct(honKom.grade)}%. Hold on.` },
+    { at: honister.at, name: 'Top of Honister', text: `Top of Honister Pass, ${Math.round(honister.y)} m: the slate mine and Honister Crag` },
+    fleetwith && { at: Math.max(honister.at + 300, fleetwith.at), name: 'Fleetwith Pike', text: `Fleetwith Pike's great edge on your ${fleetwith.side}` },
+    { at: wp('Gatesgarth', 0.55), name: 'Gatesgarth', text: 'Gatesgarth: Haystacks and High Crag above Buttermere' },
+    buttermereLake && { at: buttermereLake.at, name: 'Buttermere', text: `Buttermere on your ${buttermereLake.side}, with its lakeside pines` },
+    { at: buttermere, name: 'Buttermere village', text: 'Buttermere village: now up to Newlands Hause' },
+    { at: hauseKom.from, name: 'Newlands Hause', text: `Newlands Hause: ${Math.round(hauseKom.to - hauseKom.from)} m at ${pct(hauseKom.grade)}%` },
+    mossForce && { at: mossForce.at, name: 'Moss Force', text: `Moss Force waterfall on your ${mossForce.side}` },
+    { at: hause.at, name: 'Newlands Hause', text: `Newlands Hause, ${Math.round(hause.y)} m: down Keskadale into the Newlands valley` },
+    causey && { at: causey.at, name: 'Causey Pike', text: `Causey Pike's knobbly summit on your ${causey.side}` },
+    { at: wp('Stair', 0.85), name: 'Stair', text: 'Stair, in the Newlands valley' },
+    { at: wp('Little Braithwaite', 0.88), name: 'Little Braithwaite', text: 'Little Braithwaite and Ullock' },
+    skiddaw && { at: wp('Ullock', 0.92) + 200, name: 'Skiddaw', text: 'Skiddaw ahead above Keswick' },
+    { at: L - 900, name: 'Keswick', text: 'Over the Derwent and back into Keswick' },
+  ].filter(Boolean).sort((a, b) => a.at - b.at);
+
+  // A flat speed trap by Buttermere and a fast run through Borrowdale.
+  const flattest = (from, to, len) => {
+    let best = from, bestS = Infinity;
+    for (let d = from; d + len <= to; d += 20) {
+      let s = 0;
+      for (let k = 0; k < len; k += 20) s += Math.abs(route.gradient(d + k));
+      if (s < bestS) [bestS, best] = [s, d];
+    }
+    return best;
+  };
+  const trap = flattest(wp('Gatesgarth', 0.55) + 200, buttermere - 300, 400);
+  const borrowdale = flattest(wp('Grange', 0.2) + 200, seatoller - 200, 500);
+  const timed = [
+    { id: 'catbells-road', name: 'Under Cat Bells', kind: 'segment', from: wp('Hawes End', 0.11), to: wp('Grange', 0.2), about: 'The lane along the foot of Cat Bells above Derwentwater, to Grange' },
+    { id: 'honister', name: 'Honister Pass', kind: 'segment', from: honFoot.at, to: honister.at, about: 'From Seatoller to the top of the pass' },
+    { id: 'honister-descent', name: 'Down to Gatesgarth', kind: 'segment', from: honister.at, to: wp('Gatesgarth', 0.55), about: 'The descent of Honister to the head of Buttermere' },
+    { id: 'newlands', name: 'Newlands Hause', kind: 'segment', from: hauseFoot.at, to: hause.at, about: 'From Buttermere village to the top of the Hause' },
+    { id: 'keskadale', name: 'Down Keskadale', kind: 'segment', from: hause.at, to: wp('Stair', 0.85), about: 'From the Hause down Keskadale and the Newlands valley to Stair' },
+  ];
+  return withCourse(route, {
+    world: 'lakes',
+    title: 'Lake District',
+    blurb: `Keswick, Derwentwater and Borrowdale, over Honister Pass, along Buttermere and back over Newlands Hause. ${(L / 1000).toFixed(1)} km, ${Math.round(route.climb)} m of climbing. Each ride picks a season, and you carry on where you left off.`,
+    attribution: data.attribution,
+    village: { from: L - 500, to: 300, name: 'Keswick' },
+    landmarks,
+    streets: data.route.streets ?? [],
+    climb: { foot: honFoot.at, top: honister.at, gain: honister.y - honFoot.y },
+    segments: [
+      { id: 'honister-kom', name: 'Honister Pass', kind: 'kom', from: honKom.from, to: honKom.to },
+      { id: 'hause-kom', name: 'Newlands Hause', kind: 'kom', from: hauseKom.from, to: hauseKom.to },
+      { id: 'buttermere-trap', name: 'Buttermere Speed Trap', kind: 'zone', from: trap, to: trap + 400 },
+      { id: 'borrowdale-sprint', name: 'Borrowdale Sprint', kind: 'zone', from: borrowdale, to: borrowdale + 500 },
       ...timed,
     ],
   });

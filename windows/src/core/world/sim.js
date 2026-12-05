@@ -11,7 +11,7 @@ import * as E from './efforts.js';
 export const BIKE_LENGTH = 1.75;
 /** Free-ride bot strength relative to the player's W/kg, by the bot's tier (rookie … pro). */
 export const RELATIVE_TIER = [0.8, 0.95, 1.1, 1.25, 1.4, 1.6];
-const ROAD_HALF = { york: 2.6, dales: 2.2 };
+const ROAD_HALF = { york: 2.6, dales: 2.2, lakes: 2.4 };
 
 export const RACE_PRESETS = [
   { id: 'gp30', name: 'York Grand Prix', minutes: 30, field: 20, world: 'york', blurb: '30-minute race round the inner ring, finishing under the arch.' },
@@ -70,8 +70,9 @@ export class WorldSim {
    * route: a course from worlds.js. profile: game profile (mutated with XP etc.). mode: 'free' | 'race'.
    * race: a RACE_PRESETS entry (mode 'race'). player: {ftp}. seed: randomness for bots.
    * pacers: whether the pacer ghosts ride (free ride only); startPacer: watts of the one to start beside, or null.
+   * startAt: in free ride, how far along the course to start (a course you carry on along from where you stopped).
    */
-  constructor({ route, profile, mode = 'free', race = null, ftp = 200, seed = 7, botCount = 16, pacers = true, startPacer = null }) {
+  constructor({ route, profile, mode = 'free', race = null, ftp = 200, seed = 7, botCount = 16, pacers = true, startPacer = null, startAt = 0 }) {
     this.route = route;
     this.L = route.length;
     this.profile = profile;
@@ -119,7 +120,15 @@ export class WorldSim {
       this.ghost = makeRider({ name: 'Your PR', isGhost: true, kit: this.player.kit, ghostData: ghost, tier: this.player.tier, mass: this.player.mass });
       this.riders.push(this.ghost);
     }
-    if (mode === 'free') {
+    this.startAt = mode === 'free' ? ((startAt % this.L) + this.L) % this.L : 0;
+    if (this.startAt > 1) {
+      // Carrying on along the course: everyone (bots, pacers, Mark Potts) moves up the road with you. The lap only
+      // counts from the next time you cross the line.
+      for (const r of this.riders) if (!r.isGhost) r.d += this.startAt;
+      if (this.ghost) this.ghost.hidden = true;
+      const next = route.landmarks.find((m) => m.at > this.startAt) ?? route.landmarks[0];
+      this.events.push({ type: 'banner', text: `Carrying on from ${(this.startAt / 1000).toFixed(1)} km${next ? `: ${next.name} ahead` : ''}` });
+    } else if (mode === 'free') {
       // Free ride starts on the line, so the first lap counts.
       this.lapStart = 0;
       this.lapStartDistance = this.L;
@@ -636,6 +645,8 @@ export class WorldSim {
     for (const att of this.segmentState.values()) this.trackAttempt(att, dt, hasPower, input);
     if (!(p.moved > 0)) return;
     const a = ((prevD % L) + L) % L, b = ((p.d % L) + L) % L;
+    // Where to carry on from next time, on courses ridden a bit at a time.
+    if (this.route.resumable && this.mode === 'free') (this.profile.resume ??= {})[this.route.id] = Math.round(b);
     const crossed = (x) => (a <= b ? x > a && x <= b : x > a || x <= b);
     // How far past x the rider is, and so when x was crossed (linear within the step).
     const past = (x) => (((b - x) % L) + L) % L;
@@ -721,7 +732,7 @@ export class WorldSim {
       this.lapSamples.push(this.L);
       (this.profile.ghosts ??= {})[this.route.id] = { time, samples: this.lapSamples.map((x) => Math.round(x * 10) / 10) };
     }
-    this.events.push(...P.grant(this.profile, this.route.world === 'york' ? 'york-lap' : 'dales-lap'));
+    this.events.push(...P.grant(this.profile, this.route.world === 'york' ? 'york-lap' : this.route.world === 'lakes' ? 'lakes-lap' : 'dales-lap'));
   }
 
   // ---- Segment attempts ----------------------------------------------------------------------------

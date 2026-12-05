@@ -452,6 +452,10 @@ export function landMaterial(opts, extra = {}) {
     grade: { value: new THREE.Vector4(opts.saturation ?? 0.6, opts.gamma ?? 0.8, opts.gain ?? 2.25, 0) },
     tint: { value: new THREE.Vector3(...(opts.tint ?? [1.42, 1.08, 0.56])) },
     reliefStrength: { value: 1 },
+    // Season (the Lakes): snow line (m), snow cover, autumn bracken, spring freshness; all off for summer.
+    season: { value: new THREE.Vector4(...(opts.season ?? [9999, 0, 0, 0])) },
+    // 1 in the Lakes: dark volcanic rock only on the steepest crags, no limestone pavement.
+    lakeland: { value: opts.lakeland ? 1 : 0 },
   };
   m.userData.uniforms = uniforms;
   m.onBeforeCompile = (shader) => {
@@ -476,6 +480,8 @@ export function landMaterial(opts, extra = {}) {
         uniform vec4 nearRect, farRect, wallRect, reliefRect, farNRect, classRect, roadRect, grade;
         uniform vec3 tint;
         uniform float reliefStrength;
+        uniform vec4 season;
+        uniform float lakeland;
         varying vec3 vTerrainPos;
         varying vec3 vTerrainDetail;
         varying vec3 vTerrainNormal;
@@ -578,9 +584,9 @@ export function landMaterial(opts, extra = {}) {
         // ground (from the relief); pavements stay mostly bare.
         float exposure = clamp(0.18 + 0.82 * bare + max(0.0, curv) * 0.9 + smoothstep(0.12, 0.35, slope) * 0.6, 0.0, 1.0);
         // Flat bare rock on the limestone is pavement (OSM maps most of it simply as bare rock).
-        float pave = max(cw.a, cw.r * (1.0 - smoothstep(0.05, 0.14, slope)));
+        float pave = max(cw.a, cw.r * (1.0 - smoothstep(0.05, 0.14, slope))) * (1.0 - lakeland);
         float rockClass = max(cw.r * exposure, pave * (0.6 + 0.4 * exposure));
-        float wRock = clamp(rockClass + smoothstep(0.30, 0.52, slope + (patchN - 0.5) * 0.08) + max(0.0, curv - 0.25) * 1.2 * smoothstep(0.08, 0.2, slope), 0.0, 1.0);
+        float wRock = clamp(rockClass + smoothstep(mix(0.30, 0.50, lakeland), mix(0.52, 0.78, lakeland), slope + (patchN - 0.5) * 0.08) + max(0.0, curv - 0.25) * 1.2 * smoothstep(0.08, 0.2, slope), 0.0, 1.0);
         float wScree = clamp(cw.g, 0.0, 1.0) * (1.0 - wRock);
         float wRough = clamp(cw.b, 0.0, 1.0) * (1.0 - wRock - wScree);
         // On the plateau the turf is limestone grassland, thin over the rock; lower down it is meadow and pasture.
@@ -606,8 +612,8 @@ export function landMaterial(opts, extra = {}) {
         vec3 patchTint = mix(vec3(0.88, 0.95, 0.80), vec3(1.10, 1.05, 0.92), smoothstep(0.35, 0.75, pn));
         vec3 veg = sat * mix(vec3(1.0), vegDet * mix(vec3(1.0), patchTint, 0.6), 0.12 + 0.88 * nearK);
         // Rock and scree keep their own colour (the imagery cannot see a face or the grey of a scree).
-        vec3 rockC = vec3(0.42, 0.40, 0.36);
-        vec3 screeC = vec3(0.34, 0.34, 0.33);
+        vec3 rockC = mix(vec3(0.42, 0.40, 0.36), vec3(0.12, 0.125, 0.12), lakeland);
+        vec3 screeC = mix(vec3(0.34, 0.34, 0.33), vec3(0.15, 0.15, 0.15), lakeland);
         vec3 mineral = vec3(0.0);
         float wMin = wRock + wScree;
         if (wMin > 0.01) {
@@ -643,6 +649,29 @@ export function landMaterial(opts, extra = {}) {
         // The dry-stone wall network, painted where the 3D walls are too far away to draw.
         float wl = texture2D(wallMap, rectUv(pd, wallRect)).r * smoothstep(0.0, 50.0, rectEdge(pd, wallRect));
         col = mix(col, col * 0.62 + vec3(0.02), wl * smoothstep(150.0, 600.0, dist));
+        // ---- The season ----
+        // Autumn: the bracken on the fellsides turns russet, the rough grass straw; the valley fields stay green.
+        if (season.z > 0.0) {
+          float fell = clamp(wRough + smoothstep(0.10, 0.32, slope) * 0.85, 0.0, 1.0) * (1.0 - wMin);
+          float clump = smoothstep(0.25, 0.65, patchN + lh(floor(pd / 4.0)) * 0.3);
+          float cl = dot(col, vec3(0.3333));
+          // Hue from the bracken, brightness from the ground it covers (the imagery is dark and linear).
+          vec3 bracken = mix(vec3(1.75, 0.62, 0.22), vec3(1.55, 0.85, 0.32), clump) * cl * 0.85;
+          col = mix(col, bracken, fell * (0.4 + 0.35 * clump) * season.z);
+          col = mix(col, col * vec3(1.06, 0.98, 0.82), (1.0 - fell) * season.z * 0.5);
+        }
+        // Spring: fresher, yellower greens in the fields.
+        if (season.w > 0.0) col = mix(col, col * vec3(0.98, 1.08, 0.86), season.w * (1.0 - wMin) * 0.5);
+        // Winter: the grass faded and frosty, snow on the tops (deeper and lower on the north-facing slopes, never on
+        // the steepest crags).
+        if (season.y > 0.0) {
+          float cl = dot(col, vec3(0.3333));
+          col = mix(col, vec3(cl) * vec3(1.14, 1.06, 0.78) * 1.1, 0.35 * season.y);
+          float n = patchN * 70.0 + lh(floor(pd / 5.0)) * 25.0 - tN.z * 60.0;
+          float snow = smoothstep(season.x - 60.0, season.x + 90.0, vTerrainPos.y + n) * (1.0 - smoothstep(0.55, 0.9, slope));
+          float frost = smoothstep(season.x - 260.0, season.x - 60.0, vTerrainPos.y) * 0.25 * (1.0 - wMin);
+          col = mix(col, vec3(0.56, 0.58, 0.62), clamp(snow * season.y + frost, 0.0, 1.0));
+        }
         diffuseColor.rgb *= col;
         // Detail bumps from the photos, fading with distance.
         #if LAND_DETAIL >= 1

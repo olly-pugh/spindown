@@ -7,6 +7,8 @@ import { FlameTrail } from './flames.js';
 import { PacerLabels } from './pacerlabels.js';
 import { buildDales } from './dales.js';
 import { buildYork } from './york.js';
+import lakesNearUrl from './data/lakes-near.jpg';
+import lakesFarUrl from './data/lakes-far.jpg';
 import * as C from './common.js';
 import { CROWD_TIME, CROWD_CAMERA, setCrowdDetail } from './crowd.js';
 import * as T from './textures.js';
@@ -90,7 +92,7 @@ export class WorldScene {
   }
 
   /** Builds a world. route from worlds.js; data: the map data for that world. Returns stats for diagnostics. */
-  setWorld(route, data) {
+  setWorld(route, data, opts = {}) {
     if (this.world) {
       this.scene.remove(this.world.group);
       disposeTree(this.world.group);
@@ -99,7 +101,13 @@ export class WorldScene {
     T.setDetail(this.q.texDetail ?? 1);
     setCrowdDetail(this.qualityName);
     this.route = route;
-    this.world = route.world === 'york' ? buildYork(route, data, this.q) : buildDales(route, data, this.q);
+    this.season = opts.season ?? null;
+    this.world =
+      route.world === 'york'
+        ? buildYork(route, data, this.q)
+        : route.world === 'lakes'
+          ? buildDales(route, data, this.q, { setting: 'lakes', season: this.season ?? 'summer', images: { near: lakesNearUrl, far: lakesFarUrl }, archText: 'SPINDOWN · KESWICK', komId: 'honister-kom', label: 'Lake District' })
+          : buildDales(route, data, this.q);
     this.scene.add(this.world.group);
     // Power-up tokens at the spots.
     for (const t of this.tokens) this.scene.remove(t);
@@ -198,7 +206,8 @@ export class WorldScene {
           this.scene.remove(model.root);
           model.dispose();
         }
-        model = new RiderModel(r.kit, { ghost: r.isGhost || !!r.pacer, ghostColour: r.pacer?.color ?? null, shadows: this.q.shadows, skin: skinFor(r.id), hair: hairFor(r.id), body: bodyFor(r) });
+        const own = (r.isPlayer || r.isGhost) && !r.pacer;
+        model = new RiderModel(r.kit, { ghost: r.isGhost || !!r.pacer, ghostColour: r.pacer?.color ?? null, shadows: this.q.shadows, skin: own ? PLAYER_LOOK.skin : skinFor(r.id), hair: own ? PLAYER_LOOK.hair : hairFor(r.id), body: bodyFor(r), look: own ? PLAYER_LOOK : null });
         model.pacer = !!r.pacer;
         model.kitKey = kitKey(r.kit);
         // Builds: Big Bird is tall (and rides a bigger bike), Barrel Rider is broad.
@@ -416,6 +425,13 @@ export class WorldScene {
 function kitKey(kit) {
   return kit ? `${kit.jersey?.id}|${kit.helmet?.id}|${kit.bike?.id}|${kit.wheels?.id}` : '';
 }
+
+/**
+ * Your own rider: a lean, long-limbed older man, fair and clean-shaven, with dark hair going grey and his own
+ * black-framed glasses (clear lenses) under the helmet. slim draws the limbs and torso in towards the bones;
+ * face sets the face-shape morphs (a longer, narrower face).
+ */
+export const PLAYER_LOOK = { skin: '#eccbb2', hair: '#3a3430', beard: 0, glasses: 'clear', slim: 0.84, face: [-0.35, 0.9, 0.2] };
 
 const SKINS = ['#f1c7a5', '#e0ac8a', '#c68863', '#8d5a3b', '#f5d2b8', '#a86f4c'];
 function skinFor(id) {

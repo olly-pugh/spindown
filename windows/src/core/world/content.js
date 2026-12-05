@@ -102,6 +102,7 @@ export const ACHIEVEMENTS = [
   { id: 'speed-65', name: 'Ton Up', text: 'Hit 65 km/h.', xp: 250 },
   { id: 'york-lap', name: 'Minster Tour', text: 'Ride a full lap of York.', xp: 150 },
   { id: 'dales-lap', name: 'Dales Explorer', text: 'Ride a full lap of the Dales.', xp: 200 },
+  { id: 'lakes-lap', name: 'Honister and Newlands', text: 'Ride the whole Lake District loop, over Honister Pass and Newlands Hause.', xp: 400 },
   { id: 'race-finish', name: 'Race Day', text: 'Finish a race.', xp: 150 },
   { id: 'race-podium', name: 'Podium', text: 'Finish a race in the top three.', xp: 300 },
   { id: 'race-win', name: 'Winner', text: 'Win a race. Unlocks the Laurel jersey.', xp: 500 },

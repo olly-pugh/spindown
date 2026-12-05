@@ -285,6 +285,7 @@ canvas.chart { width: 100%; display: block; }
 .mcard .art { height: 92px; background-size: cover; }
 .mcard .art.york { background: linear-gradient(160deg, #d8c7a0 0%, #9a4a2f 55%, #3c5f6e 100%); }
 .mcard .art.dales { background: linear-gradient(160deg, #a9c8e8 0%, #6f9a43 50%, #7d6a4d 100%); }
+.mcard .art.lakes { background: linear-gradient(160deg, #b7cfe6 0%, #6c8a5c 40%, #8a6b45 68%, #34525f 100%); }
 .mcard .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
 .mcard .title { font-size: 19px; font-weight: 800; }
 .mcard.race .title { font-size: 17px; }
