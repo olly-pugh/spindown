@@ -30,8 +30,20 @@ export const RACE_PRESETS = [
  */
 export function freeRideBotCount(length, quality = 'medium') {
   const low = quality === 'low';
-  return Math.max(low ? 12 : 22, Math.round(length / (low ? 300 : 200)));
+  return Math.max(MIN_FREE_RIDERS, Math.round(length / (low ? 300 : 200)));
 }
+
+/** Never fewer riders than this on the road in a free ride, on any course. */
+export const MIN_FREE_RIDERS = 50;
+
+/**
+ * The company bubble (free ride on a long course): the stretch of road round you, from BUBBLE[0] behind to BUBBLE[1]
+ * ahead (metres), is kept busy by moving riders who are far away and out of sight to just beyond what is drawn
+ * (scene.js draws −800 m … +2 km): the slower ones ahead of you to catch, the faster ones behind you to come past.
+ */
+export const BUBBLE = [-2500, 3500];
+const BUBBLE_FAR = 6000; // only riders further away than this are moved
+
 
 /** Quips: at most one every QUIP_GAP seconds, each rider at most once a QUIP_COOLDOWN, shown for QUIP_SHOW. */
 export const QUIP_GAP = 6;
@@ -414,9 +426,52 @@ export class WorldSim {
     }
 
     this.adapt(dt, hasPower);
+    if (this.mode === 'free') {
+      this.companyClock = (this.companyClock ?? 0) + dt;
+      if (this.companyClock >= 1) {
+        this.companyClock = 0;
+        this.keepCompany();
+      }
+    }
     this.playerProgress(dt, hasPower, input);
     if (racing) this.updateRace();
     return this.events;
+  }
+
+  // ---- Company ----------------------------------------------------------------------------------------
+
+  /** Where a rider is relative to you along the loop (metres; positive ahead). */
+  relativeD(b) {
+    const L = this.L;
+    let d = (((b.d - this.player.d) % L) + L) % L;
+    if (d > L / 2) d -= L;
+    return d;
+  }
+
+  /** Keeps the road round you busy on a long course (see BUBBLE). Moves riders only ever forward or back along it. */
+  keepCompany(maxMoves = 6) {
+    if (this.L < BUBBLE_FAR * 2 + (BUBBLE[1] - BUBBLE[0])) return; // a short loop is full anyway
+    const p = this.player, r = this.random;
+    const bots = this.riders.filter((b) => !b.isPlayer && !b.isGhost && !b.pacer && b.fixedPower == null);
+    const want = Math.min(50, Math.round(bots.length * 0.4));
+    let inside = 0;
+    const far = [];
+    for (const b of bots) {
+      const d = this.relativeD(b);
+      if (d > BUBBLE[0] && d < BUBBLE[1]) inside++;
+      else if (Math.abs(d) > BUBBLE_FAR) far.push(b);
+    }
+    for (let k = 0; k < maxMoves && inside < want && far.length; k++, inside++) {
+      const b = far.splice(Math.floor(r() * far.length), 1)[0];
+      const own = steadySpeed(b.wkg * b.mass * b.intensity, 0, this.params(b));
+      const faster = own > Math.max(p.v, 1) + 0.4;
+      const off = faster ? -(1000 + r() * (-BUBBLE[0] - 1100)) : 2100 + r() * (BUBBLE[1] - 2200);
+      b.d = p.d + off;
+      b.v = steadySpeed(b.wkg * b.mass * b.intensity, this.route.gradient(b.d), this.params(b));
+      b.draft = 0;
+      b.wasAhead = off > 0;
+      b.lateral = b.targetLateral = b.preferredLateral;
+    }
   }
 
   // ---- Adapting to the rider ------------------------------------------------------------------------

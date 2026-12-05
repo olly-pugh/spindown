@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import * as P from '../src/core/world/progression.js';
 import { CHARACTERS, REGULARS } from '../src/core/world/content.js';
 import { makeLakes, makeYork } from '../src/core/world/worlds.js';
-import { WorldSim, freeRideBotCount, raceFieldSize, RACE_PRESETS, QUIP_GAP, QUIP_COOLDOWN } from '../src/core/world/sim.js';
+import { WorldSim, freeRideBotCount, raceFieldSize, RACE_PRESETS, QUIP_GAP, QUIP_COOLDOWN, BUBBLE } from '../src/core/world/sim.js';
 import { FACTS, pickFact, Commentary, areaAt } from '../src/core/world/facts.js';
 
 const lakesData = JSON.parse(fs.readFileSync(new URL('../src/renderer/game3d/data/lakes.json', import.meta.url), 'utf8'));
@@ -30,12 +30,10 @@ test('characters: the named twelve and 30+ more, each in their own kit with thin
   for (const preset of RACE_PRESETS) assert.equal(raceFieldSize(preset), Math.max(preset.field, REGULARS.filter((x) => !x.power).length));
 });
 
-test('density: the long Lakes loop is full of riders, every character among them; York stays about as it was', () => {
+test('density: at least 50 riders on every course; the long Lakes loop full of them, every character among them', () => {
   const lakes = makeLakes(lakesData), york = makeYork(yorkData);
-  const y = freeRideBotCount(york.length);
-  assert.ok(y >= 22 && y <= 24, `${y}`);
-  const yl = freeRideBotCount(york.length, 'low');
-  assert.ok(yl >= 12 && yl <= 16, `${yl}`);
+  assert.equal(freeRideBotCount(york.length), 50);
+  assert.equal(freeRideBotCount(york.length, 'low'), 50);
   const n = freeRideBotCount(lakes.length);
   assert.ok(n >= 180 && n <= 230, `${n}`);
   assert.ok(freeRideBotCount(lakes.length, 'low') >= 130);
@@ -66,6 +64,31 @@ test('density: 200+ riders step quickly and nobody rides backwards', () => {
   for (const r of sim.riders) assert.ok(r.v >= 0 && Number.isFinite(r.d), `${r.name} v=${r.v}`);
   // Someone drafted someone (neighbour search still finds wheels).
   assert.ok(sim.riders.some((r) => r.draft > 0.05));
+});
+
+test('company: wherever you are on the Lakes loop the road round you fills up, and everyone rides forwards', () => {
+  const lakes = makeLakes(lakesData);
+  const L = lakes.length;
+  const sim = new WorldSim({ route: lakes, profile: P.newProfile(), mode: 'free', ftp: 200, seed: 5, botCount: freeRideBotCount(lakes.length, 'low') });
+  const bots = () => sim.riders.filter((r) => !r.isPlayer && !r.pacer && !r.isGhost && r.fixedPower == null);
+  const inBubble = () => bots().filter((b) => { const d = sim.relativeD(b); return d > BUBBLE[0] && d < BUBBLE[1]; }).length;
+  for (const jump of [0.3, 0.62, 0.85]) {
+    // A jump along the course (as a demo or a carry-on start does), then a minute's riding.
+    sim.player.d = Math.floor(sim.player.d / L) * L + jump * L;
+    const last = new Map(sim.riders.map((r) => [r, r.d]));
+    for (let i = 0; i < 240; i++) {
+      sim.step(0.25, { power: 200, cadence: 90 });
+      for (const r of sim.riders) {
+        assert.ok(r.v >= 0, `${r.name} v=${r.v}`);
+        // Riders only ever move forwards, except when moved out of sight to keep you company (far from you).
+        const prev = last.get(r);
+        if (r.d < prev - 0.001) assert.ok(Math.abs(sim.relativeD(r)) >= 1000, `${r.name} went backwards near you`);
+        last.set(r, r.d);
+      }
+    }
+    assert.ok(inBubble() >= 40, `only ${inBubble()} riders round you at ${(jump * L / 1000).toFixed(1)} km`);
+    // Nobody pops into view: everyone moved lands outside what is drawn.
+  }
 });
 
 test('quips: a character speaks as you pass them and as they pass you, not too often and not the same line twice', () => {

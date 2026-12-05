@@ -126,15 +126,17 @@ async function main() {
   // ---- Script ----
   await waitFor(() => window.__spindownApp.trainer.state.kind === 'streaming', 30000);
   ctl.power = 0;
-  await page.getByText('World', { exact: true }).click();
-  await sleep(1500);
-  if (!(await page.locator('.mcard').count())) await menu();
+  await W(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'World').click());
+  await waitFor(() => !!document.querySelector('.mcard') || [...document.querySelectorAll('button')].some((b) => /Menu/.test(b.textContent)), 120000);
+  if (!(await page.locator('.mcard').count())) await W(() => [...document.querySelectorAll('button')].find((b) => /Menu/.test(b.textContent)).click());
+  await waitFor(() => !!document.querySelector('.mcard'), 60000);
   await caption('Spindown World: the new Lake District course', 'Simulated Kinetic trainer and heart-rate strap, through the real Bluetooth code');
   await sleep(4000);
-  await page.locator('.mcard', { hasText: 'Lake District' }).click();
+  await W(() => [...document.querySelectorAll('.mcard')].find((b) => b.textContent.includes('Lake District')).click());
+  await waitFor(() => window.__spindownWorld.sim?.route?.id === 'lakes', 120000);
   ctl.power = () => 210 + 20 * Math.sin(Date.now() / 9000);
   const season = await W(() => window.__spindownWorld.season ?? '');
-  await caption('Free ride: Keswick, Borrowdale, Honister and Newlands', `41 km, ~910 m of climbing · this ride's season: ${season || 'random'} · ≈ 210 W`);
+  await caption('Free ride: Keswick, Borrowdale, Honister and Newlands', `41 km, ~910 m of climbing · this ride's season: ${season || 'random'} · ${await W(() => window.__spindownWorld.sim.riders.length)} riders on the road`);
   await sleep(12000);
   const L = await W(() => window.__spindownWorld.sim.route.length);
   const marks = await W(() => window.__spindownWorld.sim.route.landmarks.map((m) => ({ at: m.at, name: m.name, text: m.text })));
