@@ -193,8 +193,8 @@ export const REGULARS = [
     kit: regularKit('big-bird', '#ffd60a', '#f2b705', '#ff7a00', 'plain', '#ffd60a', 'gravel', '#ff8c00') },
   { name: 'Mimi', tier: 'sportive', mass: 56, body: 'f', kit: regularKit('mimi', '#f7a1c4', '#ffffff', '#c2185b', 'dots', '#ffffff', 'climber', '#f7a1c4') },
   { name: 'The Wheezhog', tier: 'rookie', mass: 94, kit: regularKit('wheezhog', '#c98b6b', '#6d4a3a', '#f3c6b0', 'halves', '#6d4a3a', 'tourer', '#5b3b2a') },
-  // Mark Potts rides at exactly 350 W everywhere, uphill and down, races and free rides, leaving a trail of fire.
-  { name: 'Mark Potts', tier: 'racer', mass: 82, power: 350, flames: true,
+  // Mark Potts rides at exactly 450 W everywhere, uphill and down, races and free rides, leaving a trail of fire.
+  { name: 'Mark Potts', tier: 'racer', mass: 82, power: 450, flames: true,
     kit: regularKit('potts', '#121212', '#c81d0e', '#ff8a00', 'halves', '#d0021b', 'sprinter', '#ff4500') },
 ];
 

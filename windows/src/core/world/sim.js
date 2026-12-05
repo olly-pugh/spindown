@@ -277,7 +277,7 @@ export class WorldSim {
     const bestWatts = Math.max(...field0.map((b) => b.wkg * b.mass));
     const og = REGULARS[0];
     this.riders.push(this.makeBot(Math.max(bestWkg * 1.06, (Math.max(bestWatts * 1.13, base * 1.12)) / og.mass), 1, og));
-    // Mark Potts rides every race at his 350 W, as a guest: he would win most of them, so he takes no place.
+    // Mark Potts rides every race at his 450 W, as a guest: he would win most of them, so he takes no place.
     const guests = REGULARS.filter((x) => x.power).map((reg) => Object.assign(this.makeBot(0, 1, reg), { unplaced: true }));
     // Race distance: what the player would cover at ~95% FTP with typical drafting in the set time, ending on the line.
     const p = this.params(this.player);
