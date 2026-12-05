@@ -46,9 +46,12 @@ const BUBBLE_FAR = 6000; // only riders further away than this are moved
 
 
 /** Quips: at most one every QUIP_GAP seconds, each rider at most once a QUIP_COOLDOWN, shown for QUIP_SHOW. */
-export const QUIP_GAP = 6;
-export const QUIP_COOLDOWN = 60;
+export const QUIP_GAP = 5;
+export const QUIP_COOLDOWN = 45;
 export const QUIP_SHOW = 4.5;
+/** Seconds riding within CHAT_RANGE metres of a named rider before they chat. */
+export const CHAT_AFTER = 8;
+export const CHAT_RANGE = 40;
 
 export function raceFieldSize(preset) {
   return Math.max(preset.field, REGULARS.filter((x) => !x.power).length);
@@ -255,7 +258,7 @@ export class WorldSim {
     // Mark Potts starts a little way back, so he comes past in a blaze of fire early on.
     for (const reg of REGULARS.filter((x) => x.power)) {
       const bot = this.makeBot(0, 1, reg);
-      bot.d = -(140 + r() * 80);
+      bot.d = -(55 + r() * 35); // close enough to come past in a blaze within a few seconds of setting off
       bot.preferredLateral = bot.lateral = bot.targetLateral = -0.5;
       bot.v = steadySpeed(bot.fixedPower, this.route.gradient(bot.d), this.params(bot));
       this.riders.push(bot);
@@ -744,6 +747,12 @@ export class WorldSim {
     }
     // A jump along the road (not ridden): voids segment attempts, and passing everyone on the way is no overtake.
     const jumped = this.lastPlayerD != null && Math.abs(prevD - this.lastPlayerD) > 0.5;
+    // Setting off: the nearest named rider says hello.
+    if (riding && !this.greeted && this.mode === 'free') {
+      this.greeted = true;
+      const near = this.riders.filter((b) => b.quips && !b.isPlayer && this.relativeD(b) > 3 && this.relativeD(b) < 60).sort((a, b) => this.relativeD(a) - this.relativeD(b))[0];
+      if (near) this.quip(near, 'chat');
+    }
     // Overtakes: bots we were behind and are now ahead of. Characters say something as you pass them, or they pass you.
     for (const b of this.riders) {
       if (b === p || b.isGhost || b.pacer) continue;
@@ -755,6 +764,12 @@ export class WorldSim {
       const ahead = rel > 0;
       if (b.wasAhead && !ahead && Math.abs(rel) < 20 && riding) this.events.push(...P.recordOvertake(this.profile));
       if (b.quips && b.wasAhead != null && b.wasAhead !== ahead && Math.abs(rel) < 20 && riding && !jumped) this.quip(b, b.wasAhead ? 'passed' : 'passing');
+      // Riding along together for a while: they chat.
+      // (Only ahead of you, in view, so the bubble is over their head.)
+      if (b.quips && rel > 3 && rel < CHAT_RANGE && riding && !jumped) {
+        b.alongside = (b.alongside ?? 0) + dt;
+        if (b.alongside > CHAT_AFTER && this.quip(b, 'chat')) b.alongside = 0;
+      } else b.alongside = 0;
       b.wasAhead = ahead;
     }
     // Segment attempts in progress: a jump along the road voids them; otherwise add this step.
@@ -840,9 +855,10 @@ export class WorldSim {
    * the same line twice running; shown over their name for QUIP_SHOW seconds (rider.quip).
    */
   quip(rider, kind) {
-    const lines = rider.quips?.[kind];
-    if (!lines?.length) return;
-    if (this.time - this.lastQuipAt < QUIP_GAP || this.time - (rider.quipAt ?? -1e9) < QUIP_COOLDOWN) return;
+    const q = rider.quips;
+    const lines = kind === 'chat' ? q?.chat ?? [...(q?.passing ?? []), ...(q?.passed ?? [])] : q?.[kind];
+    if (!lines?.length) return false;
+    if (this.time - this.lastQuipAt < QUIP_GAP || this.time - (rider.quipAt ?? -1e9) < QUIP_COOLDOWN) return false;
     let i = Math.floor(this.quipRandom() * lines.length);
     if (lines.length > 1 && lines[i] === rider.lastQuip) i = (i + 1) % lines.length;
     const text = lines[i];
@@ -850,6 +866,7 @@ export class WorldSim {
     rider.lastQuip = text;
     rider.quipAt = this.lastQuipAt = this.time;
     this.events.push({ type: 'quip', rider: rider.name, riderId: rider.id, kind, text });
+    return true;
   }
 
   finishLap() {

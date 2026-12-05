@@ -553,7 +553,7 @@ export function buildDales(route, data, q, opts = {}) {
   const roadSpans = [];
   {
     let at = 0;
-    for (const [f, t] of [...(data.route.overlap ?? [])].sort((x, y) => x[0] - y[0])) {
+    for (const [f, t] of [...(route.overlap ?? data.route.overlap ?? [])].sort((x, y) => x[0] - y[0])) {
       if (f - at > 4) roadSpans.push([at, f + 1]);
       at = Math.max(at, t - 1);
     }

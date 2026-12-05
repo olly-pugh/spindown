@@ -8,6 +8,22 @@ import { WorldSim } from '../src/core/world/sim.js';
 
 const data = JSON.parse(fs.readFileSync(new URL('../src/renderer/game3d/data/lakes.json', import.meta.url), 'utf8'));
 
+test('lakes: no out-and-back spurs, so nobody turns round on the road (the start and Buttermere village had them)', () => {
+  const r = makeLakes(data);
+  const L = r.length;
+  for (let d = 0; d < L; d += 2) {
+    const a = r.position(d), b = r.position((d + 6) % L);
+    const turn = Math.abs(Math.atan2(Math.sin(b.heading - a.heading), Math.cos(b.heading - a.heading)));
+    if (turn < 2.5) continue;
+    // A real hairpin's two legs are separate roads; a spur's are the same road.
+    const p = r.position((d - 30 + L) % L), q = r.position((d + 36) % L);
+    assert.ok(Math.hypot(p.x - q.x, p.z - q.z) > 6, `spur at ${d}`);
+  }
+  // Riding off the line goes the way the road home came in.
+  const turnAtLine = Math.abs(Math.atan2(Math.sin(r.position(10).heading - r.position(L - 10).heading), Math.cos(r.position(10).heading - r.position(L - 10).heading)));
+  assert.ok(turnAtLine < 2, `turn at the line ${(turnAtLine * 180 / Math.PI).toFixed(0)}°`);
+});
+
 test('lakes: the loop passes the planned places in order and climbs both passes', () => {
   const r = makeLakes(data);
   assert.equal(r.world, 'lakes');
@@ -15,7 +31,7 @@ test('lakes: the loop passes the planned places in order and climbs both passes'
   assert.ok(r.length > 36000 && r.length < 43000, `${r.length}`);
   const at = data.route.waypoints.map((w) => w.at);
   for (let i = 1; i < at.length; i++) assert.ok(at[i] > at[i - 1], `${data.route.waypoints[i].n} after ${data.route.waypoints[i - 1].n}`);
-  const wp = Object.fromEntries(data.route.waypoints.map((w) => [w.n, w.at]));
+  const wp = Object.fromEntries(data.route.waypoints.map((w) => [w.n, r.fromData(w.at)]));
   // Honister Pass is the top of the ride, Newlands Hause the second climb.
   const elevAt = (d) => r.elevation(d);
   assert.ok(elevAt(wp['Honister Pass']) > 300, `Honister ${elevAt(wp['Honister Pass'])}`);

@@ -200,6 +200,38 @@ export const REGULARS = [
     kit: regularKit('potts', '#121212', '#c81d0e', '#ff8a00', 'halves', '#d0021b', 'sprinter', '#ff4500') },
 ];
 
+/**
+ * What the regulars say (the same `quips` as the characters: `passed` as you go past them, `passing` as they go
+ * past you, `chat` while riding along with you). Og Pog and Mark Potts have their own above.
+ */
+const REGULAR_QUIPS = {
+  'Pootle': { passed: ['No rush. I\'m pootling.', 'I\'ll see you at the café. Eventually.'], passing: ['Pootle power!', 'Just pootling past.'], chat: ['Lovely day for a pootle.'] },
+  'Tashtotstical': { passed: ['Tash says you\'re cheating.', 'Not tashtastic, that.'], passing: ['Tash out, coming through!', 'Tashtotstically fast.'], chat: ['Grooming the tash on the move.'] },
+  'Eggy': { passed: ['Eggy\'s just warming up.', 'Cracked. Completely cracked.'], passing: ['Egg-cellent pace, this.', 'Eggy on your left!'], chat: ['Who\'s for a fry-up after?'] },
+  'Moggis': { passed: ['Moggis is having a cat nap.', 'Nine lives, one pair of legs.'], passing: ['Purr-fect line.', 'Moggis on the prowl!'], chat: ['Feeling quite feline today.'] },
+  'Bippy': { passed: ['Bip bip! Off you go.', 'Bippy\'s on a recovery ride.'], passing: ['Bip bip, coming through!', 'Bippy\'s off!'], chat: ['Bip?'] },
+  'Wheezy': { passed: ['*wheeze* Go on... *wheeze*', 'Just... need... a minute.'], passing: ['*wheeze* Still got it!', 'Wheezy\'s on form!'], chat: ['Is this a hill or am I dying?'] },
+  'Big Al': { passed: ['Big Al lets the little ones go.', 'Al\'s saving it for the sprint.'], passing: ['Big Al. Big watts.', 'Make way for Big Al!'], chat: ['Big legs, big lunch.'] },
+  'Ness Noss': { passed: ['Ness Noss says fair play.', 'Noss bad, noss bad at all.'], passing: ['Ness Noss on a mission!', 'Noss stopping me now!'], chat: ['Ness Noss, nice and steady.'] },
+  'Grandma': { passed: ['Go on, love. I\'ll catch you up.', 'You\'ll want a jumper on for the descent.'], passing: ['Grandma coming through, dear!', 'Have you eaten? You look peaky.'], chat: ['I\'ve got a flapjack in my back pocket, love.', 'In my day we rode up here on a Raleigh.'] },
+  'The Big One': { passed: ['The Big One is merely resting.', 'Gravity is not my friend.'], passing: ['The Big One cometh!', 'Downhill is my kingdom!'], chat: ['Momentum is a beautiful thing.'] },
+  'Mark Lightfoot': { passed: ['Light of foot, heavy of heart.', 'Lightfoot takes the long view.'], passing: ['Light on the pedals!', 'Lightfoot, lightning feet.'], chat: ['Feather-light today.'] },
+  'Stone Thrower': { passed: ['Not throwing stones. Honest.', 'Stone the crows, you\'re quick.'], passing: ['Stone Thrower, rolling on!', 'Rock solid, me.'], chat: ['Grand bit of slate round here.'] },
+  'Wot Worrit': { passed: ['Wot? Worrit? Oh, it was you.', 'Wot worrit that just went past?'], passing: ['Wot worrit? It was me!', 'Worrit you wanted?'], chat: ['Wot\'s that fell called?'] },
+  'N**i Terry': { passed: ['Terry\'s taking it easy today.', 'On you go, then.'], passing: ['Terry coming through!', 'Keep up!'], chat: ['Nice day for it.'] },
+  'Bobby Davro': { passed: ['That was my impression of a slow cyclist.', 'Do you want to see my Bradley Wiggins?'], passing: ['Davro! Davro!', 'Here\'s my impression of a fast cyclist.'], chat: ['Have you heard the one about the bike and the fell?'] },
+  'Taggart': { passed: ['There\'s been a murder. Of my legs.', 'Ye\'ll be hearing from me.'], passing: ['There\'s been a murder!', 'Taggart. On the case.'], chat: ['Something suspicious about this gradient.'] },
+  'Magnum PI': { passed: ['The moustache needs a rest.', 'Not exactly Hawaii, is it?'], passing: ['Magnum, coming through.', 'I know what you\'re thinking.'], chat: ['Bit nippier than Honolulu.'] },
+  'Barrel Rider': { passed: ['A barrel goes at its own pace.', 'Rolling, rolling, rolling.'], passing: ['Barrel coming through!', 'Watch me roll!'], chat: ['Round is a shape.'] },
+  'Deev': { passed: ['Deev\'s on a rest day.', 'Fair play, Deev salutes you.'], passing: ['Deev deev deev!', 'Teal team, coming through!'], chat: ['Deev\'s got the legs today.'] },
+  'Roggus McPoggus': { passed: ['A Poggus never panics.', 'Og Pog\'s cousin lets you through.'], passing: ['Roggus McPoggus! Pog!', 'Cousin of Og, coming through.'], chat: ['Have you seen Og Pog? Fast, isn\'t he.'] },
+  'Bobby': { passed: ['Bobby\'s not bothered.', 'Go on, I\'m enjoying the view.'], passing: ['Bobby on your right!', 'Bobby dazzler!'], chat: ['Lovely bit of road, this.'] },
+  'Big Bird': { passed: ['Big Bird is having a sit-down.', 'Can you tell me how to get to Keswick?'], passing: ['Big Bird, big strides!', 'Mind the feathers!'], chat: ['Tall bike, tall tales.'] },
+  'Mimi': { passed: ['Mimi\'s saving herself for the climb.', 'Off you pop!'], passing: ['Mimi, coming through!', 'Pink and fast!'], chat: ['Isn\'t it gorgeous up here?'] },
+  'The Wheezhog': { passed: ['*snuffle* Fair enough.', 'Wheezhog needs a mud bath.'], passing: ['Wheezhog charging!', '*snort* Coming through!'], chat: ['*contented snuffling*'] },
+};
+for (const r of REGULARS) if (!r.quips && REGULAR_QUIPS[r.name]) r.quips = REGULAR_QUIPS[r.name];
+
 /** A regular's own kit (not in the Garage): jersey colours and pattern, helmet colour, a bike model in their colour. */
 function regularKit(id, body, sleeve, accent, pattern, helmet, bike, bikeColour) {
   return {

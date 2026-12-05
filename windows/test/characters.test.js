@@ -91,6 +91,30 @@ test('company: wherever you are on the Lakes loop the road round you fills up, a
   }
 });
 
+test('quips: every named rider (the regulars too) has lines, and one riding along with you chats', () => {
+  for (const r of REGULARS) assert.ok(r.quips?.passed?.length && r.quips?.passing?.length, r.name);
+  const lakes = makeLakes(lakesData);
+  const sim = new WorldSim({ route: lakes, profile: P.newProfile(), mode: 'free', ftp: 200, seed: 2, botCount: 0, pacers: false });
+  sim.riders = [sim.player];
+  const gran = sim.makeBot(2.6, 0.7, REGULARS.find((r) => r.name === 'Grandma'));
+  sim.riders.push(gran);
+  sim.player.d = 2000;
+  gran.d = 2006;
+  gran.fixedPower = 200; // the same watts as you, so she stays alongside
+  const quips = [];
+  for (let i = 0; i < 80; i++) {
+    sim.player.d = gran.d - 6; // keep her just ahead
+    sim.lastPlayerD = null;
+    for (const e of sim.step(0.5, { power: 200, cadence: 90 })) if (e.type === 'quip') quips.push(e);
+  }
+  assert.ok(quips.some((q) => q.rider === 'Grandma' && q.kind === 'chat'), JSON.stringify(quips));
+  // Setting off: the nearest named rider says hello straight away.
+  const s2 = new WorldSim({ route: lakes, profile: P.newProfile(), mode: 'free', ftp: 200, seed: 4, botCount: 50 });
+  const first = [];
+  for (let i = 0; i < 4; i++) for (const e of s2.step(0.5, { power: 200, cadence: 90 })) if (e.type === 'quip') first.push(e);
+  assert.ok(first.length >= 1, 'a hello on setting off');
+});
+
 test('quips: a character speaks as you pass them and as they pass you, not too often and not the same line twice', () => {
   const lakes = makeLakes(lakesData);
   const sim = new WorldSim({ route: lakes, profile: P.newProfile(), mode: 'free', ftp: 200, seed: 1, botCount: 0, pacers: false });
@@ -101,6 +125,7 @@ test('quips: a character speaks as you pass them and as they pass you, not too o
     return b;
   };
   sim.riders = [sim.player];
+  sim.greeted = true; // (the hello on setting off has its own test)
   const boris = make('Boris Johnson');
   const lincoln = make('Abraham Lincoln');
   const quips = [];

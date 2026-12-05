@@ -148,13 +148,120 @@ function lowest(route, from, to) {
   return { at, y };
 }
 
+/**
+ * Out-and-back spurs in a loop: where the route runs up a bit of road and straight back down it (the data's start at
+ * the end of a street, or a junction overshot and returned from). Riders reaching the tip of a spur would turn round
+ * on the spot and head back the way they came, so they are cut out. Returns the trimmed points (flat [x, z, ...])
+ * and maps between the data's distances and the trimmed loop's: `toRaw(d)` and `fromRaw(d)`.
+ */
+export function trimSpurs(raw) {
+  const n = raw.length / 2;
+  const cum = [0];
+  for (let i = 1; i < n; i++) cum.push(cum[i - 1] + Math.hypot(raw[i * 2] - raw[i * 2 - 2], raw[i * 2 + 1] - raw[i * 2 - 1]));
+  const L = cum[n - 1] + Math.hypot(raw[0] - raw[(n - 1) * 2], raw[1] - raw[(n - 1) * 2 + 1]);
+  const at = (d) => {
+    d = ((d % L) + L) % L;
+    let lo = 0, hi = n - 1;
+    if (d >= cum[n - 1]) {
+      const f = (d - cum[n - 1]) / Math.max(1e-9, L - cum[n - 1]);
+      return [raw[(n - 1) * 2] + (raw[0] - raw[(n - 1) * 2]) * f, raw[(n - 1) * 2 + 1] + (raw[1] - raw[(n - 1) * 2 + 1]) * f];
+    }
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] <= d) lo = mid;
+      else hi = mid;
+    }
+    const f = cum[hi] > cum[lo] ? (d - cum[lo]) / (cum[hi] - cum[lo]) : 0;
+    return [raw[lo * 2] + (raw[hi * 2] - raw[lo * 2]) * f, raw[lo * 2 + 1] + (raw[hi * 2 + 1] - raw[lo * 2 + 1]) * f];
+  };
+  const same = (d1, d2) => {
+    const [ax, az] = at(d1), [bx, bz] = at(d2);
+    return Math.hypot(ax - bx, az - bz) < 4;
+  };
+  // How far either side of a tip the road out and the road back coincide.
+  const reach = (tip) => {
+    let s = 0;
+    for (let k = 2; k < 1500; k += 2) {
+      if (same(tip - k, tip + k)) s = k;
+      else break;
+    }
+    return s;
+  };
+  // The start: the loop's two ends coincide.
+  const startCut = reach(0) >= 6 ? reach(0) : 0;
+  const cuts = []; // [from, to] raw distances to leave out, mid-loop
+  for (let i = 1; i < n - 1; i++) {
+    const ax = raw[i * 2] - raw[i * 2 - 2], az = raw[i * 2 + 1] - raw[i * 2 - 1];
+    const bx = raw[i * 2 + 2] - raw[i * 2], bz = raw[i * 2 + 3] - raw[i * 2 + 1];
+    const c = (ax * bx + az * bz) / Math.max(1e-9, Math.hypot(ax, az) * Math.hypot(bx, bz));
+    if (c > -0.8) continue;
+    const s = reach(cum[i]);
+    if (s < 4 || cum[i] - s <= startCut || cum[i] + s >= L - startCut) continue;
+    cuts.push([cum[i] - s, cum[i] + s]);
+    while (i < n - 1 && cum[i + 1] < cum[cuts[cuts.length - 1][1]] + s) i++;
+  }
+  // The trimmed loop: vertex positions with the raw distance each stands for (a cut is a jump in raw distance).
+  const pts = [], rawAt = [], newAt = [];
+  let nd = 0, last = null;
+  const push = (x, z, ...rds) => {
+    if (last) nd += Math.hypot(x - last[0], z - last[1]);
+    pts.push(x, z);
+    for (const rd of rds) {
+      rawAt.push(rd);
+      newAt.push(nd);
+    }
+    last = [x, z];
+  };
+  const first = at(startCut);
+  push(first[0], first[1], startCut);
+  let ci = 0;
+  for (let i = 0; i < n; i++) {
+    const d = cum[i];
+    if (d <= startCut + 0.5 || d >= L - startCut - 0.5) continue;
+    while (ci < cuts.length && d >= cuts[ci][0]) {
+      const [x, z] = at(cuts[ci][0]);
+      push(x, z, cuts[ci][0], cuts[ci][1]);
+      while (i < n && cum[i] <= cuts[ci][1]) i++;
+      ci++;
+    }
+    if (i >= n || cum[i] >= L - startCut - 0.5) break;
+    push(raw[i * 2], raw[i * 2 + 1], cum[i]);
+  }
+  const end = at(L - startCut);
+  const total = nd + Math.hypot(end[0] - last[0], end[1] - last[1]);
+  rawAt.push(L - startCut);
+  newAt.push(total);
+  const interp = (xs, ys, v) => {
+    if (v <= xs[0]) return ys[0];
+    if (v >= xs[xs.length - 1]) return ys[ys.length - 1];
+    let lo = 0, hi = xs.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (xs[mid] <= v) lo = mid;
+      else hi = mid;
+    }
+    return xs[hi] > xs[lo] ? ys[lo] + ((ys[hi] - ys[lo]) * (v - xs[lo])) / (xs[hi] - xs[lo]) : ys[hi];
+  };
+  return {
+    points: pts,
+    removed: startCut * 2 + cuts.reduce((a, [f, t]) => a + t - f, 0),
+    spurs: [...(startCut ? [[L - startCut, startCut]] : []), ...cuts],
+    toRaw: (d) => interp(newAt, rawAt, d),
+    fromRaw: (d) => interp(rawAt, newAt, d),
+  };
+}
+
 export function makeLakes(data) {
   if (!data?.route) throw new Error('makeLakes needs the Lake District map data (src/renderer/game3d/data/lakes.json)');
-  const points = yorkWorldPoints(data.route.points);
+  // The data's loop starts at the end of a short spur in Keswick (out and back along the same street) and overshoots
+  // the Newlands junction in Buttermere: cut the spurs out, so nobody turns round on the spot and rides head-on.
+  const raw = yorkWorldPoints(data.route.points);
+  const trim = trimSpurs(raw);
+  const points = trim.points;
   const cum = [0];
-  for (let i = 2; i < points.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1]));
+  for (let i = 2; i < raw.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(raw[i] - raw[i - 2], raw[i + 1] - raw[i - 1]));
   const elev = data.route.elev;
-  const elevation = (d) => {
+  const rawElevation = (d) => {
     let lo = 0, hi = cum.length - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
@@ -164,12 +271,17 @@ export function makeLakes(data) {
     const f = cum[hi] > cum[lo] ? Math.min(1, Math.max(0, (d - cum[lo]) / (cum[hi] - cum[lo]))) : 0;
     return (elev[lo] + (elev[hi] - elev[lo]) * f) / 10;
   };
+  const elevation = (d) => rawElevation(trim.toRaw(d));
   const route = new Route({ id: 'lakes', name: 'Honister and Newlands', points, elevation, step: 2 });
+  // Where the data's distances (waypoints, streets, the stretches ridden twice) are now on the trimmed loop.
+  const shift = (d) => Math.max(0, Math.min(route.length, trim.fromRaw(d)));
+  route.fromData = shift; // a distance in the data (waypoints, streets) on this loop
+  route.overlap = (data.route.overlap ?? []).map(([f, t]) => [shift(f), shift(t)]).filter(([f, t]) => t - f > 4);
   route.version = `lakes-${Math.round(route.length)}`;
   // Ridden a bit at a time: each free ride carries on from where the last one stopped.
   route.resumable = true;
   const L = route.length;
-  const wp = (name, fb) => data.route.waypoints?.find((w) => w.n === name)?.at ?? fb * L;
+  const wp = (name, fb) => { const w = data.route.waypoints?.find((x) => x.n === name); return w ? shift(w.at) : fb * L; };
 
   // The two passes: Honister (the highest point of the loop, from its foot in Seatoller) and Newlands Hause.
   const seatoller = wp('Seatoller', 0.39);
@@ -258,7 +370,7 @@ export function makeLakes(data) {
     attribution: data.attribution,
     village: { from: L - 500, to: 300, name: 'Keswick' },
     landmarks,
-    streets: data.route.streets ?? [],
+    streets: (data.route.streets ?? []).map((x) => ({ ...x, from: shift(x.from), to: shift(x.to) })).filter((x) => x.to - x.from > 1),
     climb: { foot: honFoot.at, top: honister.at, gain: honister.y - honFoot.y },
     segments: [
       { id: 'honister-kom', name: 'Honister Pass', kind: 'kom', from: honKom.from, to: honKom.to },
