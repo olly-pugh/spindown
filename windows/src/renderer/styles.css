@@ -214,6 +214,14 @@ canvas.chart { width: 100%; display: block; }
 .plate .tb, .tier { display: inline-flex; align-items: center; gap: 3px; color: #000; font-weight: 800; font-size: 11px; padding: 1px 6px; border-radius: 999px; margin-right: 6px; }
 .plate .tb b, .tier b { background: rgba(0,0,0,0.75); color: #fff; border-radius: 999px; padding: 0 5px; font-size: 10px; }
 .plate .ghost { color: #5ad1ff; padding-left: 6px; }
+.plate .bubble { position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); width: max-content; max-width: 280px;
+  white-space: normal; text-align: center; background: #fffdf5; color: #16181c; text-shadow: none; font-size: 15px; font-weight: 700; line-height: 1.25;
+  padding: 7px 12px; border-radius: 14px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); animation: pop 0.2s ease-out; }
+.plate .bubble::after { content: ''; position: absolute; left: 50%; top: 100%; margin-left: -8px; border: 8px solid transparent; border-top-color: #fffdf5; }
+.quip-aside { position: absolute; left: 50%; bottom: 210px; transform: translateX(-50%); display: none; max-width: 520px; background: #fffdf5; color: #16181c;
+  font-size: 16px; font-weight: 650; padding: 8px 14px; border-radius: 14px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); animation: pop 0.2s ease-out; }
+.quip-aside b { margin-right: 6px; }
+.quip-aside b::after { content: ':'; }
 .world-hud { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 10px; pointer-events: none; }
 .world-hud * { pointer-events: auto; }
 .world-hud .toasts, .world-hud .toasts * { pointer-events: none; }
@@ -264,6 +272,12 @@ canvas.chart { width: 100%; display: block; }
 .effect { padding: 6px 10px; font-size: 13px; font-weight: 700; }
 .bottom-mid { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .profile-box { padding: 4px 6px; height: 54px; }
+.commentary { align-self: center; max-width: min(820px, 100%); display: flex; gap: 8px; align-items: baseline; padding: 6px 14px; border-radius: 10px;
+  background: rgba(16, 18, 22, 0.62); color: #eef0f4; font-size: 15px; font-weight: 550; line-height: 1.3; text-shadow: 0 1px 2px rgba(0,0,0,0.5);
+  opacity: 0; transform: translateY(6px); transition: opacity 0.9s ease, transform 0.9s ease; pointer-events: none !important; }
+.commentary.on { opacity: 1; transform: none; }
+.commentary:empty { display: none; }
+.commentary .ico { font-size: 13px; opacity: 0.8; }
 .elevation { width: 100%; height: 100%; display: block; }
 .bottom-right { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
 .bottom-right .controls { display: flex; gap: 8px; }
@@ -323,6 +337,7 @@ table.leaderboard { width: 100%; border-collapse: collapse; font-size: 14px; }
 
 /* Taking a World ride's picture: nothing that names another rider, and no menus, dialogs or buttons. */
 body.world-shot .plates,
+body.world-shot .commentary,
 body.world-shot .riderlist,
 body.world-shot .toasts,
 body.world-shot .grid-call,

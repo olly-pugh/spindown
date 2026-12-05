@@ -22,6 +22,7 @@ export function newProfile() {
     lastRoute: 'york',
     resume: {}, // routeId -> metres along the course to carry on from (courses ridden a bit at a time)
     ftpEstimate: null, // watts, from your best efforts in the game
+    factsSeen: [], // commentary facts shown lately (ids, most recent last), so the next ride brings others
   };
 }
 
@@ -47,6 +48,7 @@ export function migrateProfile(raw) {
   if (raw.settings && typeof raw.settings === 'object') p.settings = { ...p.settings, ...raw.settings };
   if (typeof raw.lastRoute === 'string') p.lastRoute = raw.lastRoute;
   if (raw.resume && typeof raw.resume === 'object') for (const [k, v] of Object.entries(raw.resume)) if (Number.isFinite(v) && v >= 0) p.resume[k] = v;
+  if (Array.isArray(raw.factsSeen)) p.factsSeen = raw.factsSeen.filter((x) => typeof x === 'string').slice(-60);
   if (Number.isFinite(raw.ftpEstimate) && raw.ftpEstimate > 40 && raw.ftpEstimate < 600) p.ftpEstimate = raw.ftpEstimate;
   // Never leave something equipped that is not unlocked.
   for (const slot of Object.keys(p.equipped)) if (!isUnlocked(p, slot, p.equipped[slot])) p.equipped[slot] = ITEMS[slot][0].id;

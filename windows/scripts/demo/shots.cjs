@@ -132,8 +132,9 @@ async function main() {
   await sleep(1500);
   if (!(await page.locator('.mcard').count())) await menu();
   if (spec.season) await W((s) => { window.__forceSeason = s; }, spec.season);
-  await page.locator('.mcard', { hasText: spec.card || 'Lake District' }).click();
-  await waitFor(() => window.__spindownWorld.sim && window.__spindownWorld.scene?.route, 60000);
+  // Building a world blocks the page for a while: click without waiting on it.
+  await W((card) => { const b = [...document.querySelectorAll('.mcard')].find((x) => x.textContent.includes(card)); setTimeout(() => b.click(), 0); }, spec.card || 'Lake District');
+  await waitFor(() => window.__spindownWorld.sim && window.__spindownWorld.scene?.route, 180000);
   await sleep(4000);
   ctl.power = 220;
   for (const s of spec.steps) {

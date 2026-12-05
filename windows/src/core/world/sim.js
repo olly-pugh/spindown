@@ -2,7 +2,7 @@
 // segments and PRs, the PR ghost, and races. Deterministic and independent of rendering, so it is unit tested
 // and the 3D view simply draws `sim.riders`.
 import { riderParams, stepSpeed, steadySpeed, draftFraction, cadenceFor } from './physics.js';
-import { TIERS, tierFor, POWERUPS, BOT_FIRST, BOT_LAST, JERSEYS, HELMETS, BIKES, WHEELS, REGULARS, PACERS } from './content.js';
+import { TIERS, tierFor, POWERUPS, BOT_FIRST, BOT_LAST, JERSEYS, HELMETS, BIKES, WHEELS, REGULARS, PACERS, CHARACTERS } from './content.js';
 import { rng, valueNoise } from './noise.js';
 import { medalFor } from './worlds.js';
 import * as P from './progression.js';
@@ -23,6 +23,21 @@ export const RACE_PRESETS = [
  * Bots in a race: the preset's field, or more so that every regular in the roster is on the grid (Og Pog
  * included; Mark Potts rides as well, as a guest).
  */
+/**
+ * Free-ride riders for a course: about one every 200 m (every 300 m on low graphics; only those near you are
+ * drawn), never fewer than the short courses always had. The 41 km Lake District loop gets ~200, York's 4.5 km
+ * ring stays ~22.
+ */
+export function freeRideBotCount(length, quality = 'medium') {
+  const low = quality === 'low';
+  return Math.max(low ? 12 : 22, Math.round(length / (low ? 300 : 200)));
+}
+
+/** Quips: at most one every QUIP_GAP seconds, each rider at most once a QUIP_COOLDOWN, shown for QUIP_SHOW. */
+export const QUIP_GAP = 6;
+export const QUIP_COOLDOWN = 60;
+export const QUIP_SHOW = 4.5;
+
 export function raceFieldSize(preset) {
   return Math.max(preset.field, REGULARS.filter((x) => !x.power).length);
 }
@@ -79,6 +94,8 @@ export class WorldSim {
     this.mode = mode;
     this.time = 0; // simulation seconds
     this.random = rng(seed);
+    this.quipRandom = rng(seed + 101); // its own stream, so quips never change the riding
+    this.lastQuipAt = -1e9;
     this.roadHalf = ROAD_HALF[route.world] ?? 2.4;
     this.ftp = ftp;
     this.events = [];
@@ -166,6 +183,8 @@ export class WorldSim {
       fixedPower: regular?.power ?? null,
       flames: !!regular?.flames,
       build: regular?.build ?? null,
+      quips: regular?.quips ?? null,
+      character: !!regular?.character,
       body: regular?.body ?? null,
       preferredLateral: (r() * 2 - 1) * this.roadHalf * 0.7,
       wPrime: 18000, // anaerobic reserve (J)
@@ -177,19 +196,37 @@ export class WorldSim {
     const r = this.random;
     this.player.d = 0;
     this.player.lateral = 0.6;
-    // The regulars ride every day (Og Pog always), topped up with occasional visitors; small groups ride
-    // together and everyone is spread round the loop. Mark Potts always rides too, on his own.
+    // The regulars ride every day (Og Pog always), with the characters (all of them on a long course, some on a
+    // short one) and visitors topping up the numbers; small groups ride together, spread round the loop.
+    // Mark Potts always rides too, on his own.
     const others = REGULARS.filter((x) => !x.fastest && !x.power).sort(() => r() - 0.5);
     const regulars = [REGULARS.find((x) => x.fastest), ...others].slice(0, Math.max(count, Math.min(REGULARS.length - 1, count + 4)));
-    const riders = regulars.map((reg) => ({ reg, tier: TIERS.find((t) => t.id === reg.tier) }));
-    for (let i = regulars.length; i < count; i++) riders.push({ reg: null, tier: TIERS[Math.floor(r() * TIERS.length)] });
-    let i = 0;
-    while (i < riders.length) {
-      const groupSize = Math.min(riders.length - i, 1 + Math.floor(r() * 3));
-      const at = i < 3 ? 25 + i * 14 : r() * this.L; // a few right by the start so there is company straight away
+    const chars = [...CHARACTERS].sort(() => r() - 0.5);
+    const charCount = Math.min(chars.length, Math.max(count - regulars.length, Math.round(count / 3)));
+    const named = [...regulars, ...chars.slice(0, charCount)];
+    const riders = named.map((reg) => ({ reg, tier: TIERS.find((t) => t.id === reg.tier) }));
+    for (let i = named.length; i < count; i++) riders.push({ reg: null, tier: TIERS[Math.floor(r() * TIERS.length)] });
+    // Mix the named riders through the field (Og Pog stays first, by the start).
+    for (let i = riders.length - 1; i > 1; i--) {
+      const j = 1 + Math.floor(r() * i);
+      [riders[i], riders[j]] = [riders[j], riders[i]];
+    }
+    // Groups of 1-4: a few right by the start so there is company straight away, one just behind (to come past),
+    // the rest spread evenly round the loop.
+    const groups = [];
+    for (let i = 0; i < riders.length;) {
+      const size = Math.min(riders.length - i, 1 + Math.floor(r() * (riders.length > 60 ? 4 : 3)));
+      groups.push(riders.slice(i, i + size));
+      i += size;
+    }
+    const spread = Math.max(1, groups.length - 6);
+    groups.forEach((group, g) => {
+      const at = g < 3 ? 25 + g * 14
+        : g < 5 ? 120 + r() * 380
+          : g === 5 ? -(70 + r() * 110)
+            : this.L * ((g - 6 + 0.15 + r() * 0.7) / spread);
       const intensity = 0.62 + r() * 0.13;
-      for (let k = 0; k < groupSize; k++, i++) {
-        const { reg, tier } = riders[i];
+      group.forEach(({ reg, tier }, k) => {
         // Riders are set relative to your own level, so the road has some slower and some faster than you
         // whatever your fitness: each tier is a step up from the one below (Og Pog well ahead of everyone).
         const step = TIERS.indexOf(tier);
@@ -201,8 +238,8 @@ export class WorldSim {
         bot.v = steadySpeed(bot.wkg * bot.mass * bot.intensity, this.route.gradient(bot.d), this.params(bot));
         bot.groupIntensity = reg?.fastest ? 0.86 : intensity; // Og Pog always rides hard
         this.riders.push(bot);
-      }
-    }
+      });
+    });
     // Mark Potts starts a little way back, so he comes past in a blaze of fire early on.
     for (const reg of REGULARS.filter((x) => x.power)) {
       const bot = this.makeBot(0, 1, reg);
@@ -345,7 +382,9 @@ export class WorldSim {
     // Bot power decisions.
     for (const rider of this.riders) if (!rider.isPlayer && !rider.isGhost) this.botPower(rider, dt);
 
-    // Drafting (computed from positions before moving).
+    // Who is near whom, by position on the road (so drafting and steering look only at neighbours), then
+    // drafting (computed from positions before moving).
+    this.sortByPosition();
     this.computeDrafts();
 
     // Move everyone.
@@ -514,21 +553,48 @@ export class WorldSim {
 
   // ---- Drafting and steering ------------------------------------------------------------------------
 
-  computeDrafts() {
+  /** The riders (not ghosts) in order along the road: lap position in free ride, distance in a race. */
+  sortByPosition() {
+    const free = this.mode === 'free', L = this.L;
     const list = this.riders.filter((r) => !r.isGhost);
-    for (const a of list) {
+    for (const r of list) r._pos = free ? ((r.d % L) + L) % L : r.d;
+    list.sort((a, b) => a._pos - b._pos);
+    list.forEach((r, i) => (r._ord = i));
+    this.order = list;
+  }
+
+  /**
+   * Calls fn(other, gap) for riders ahead of `rider` by up to `reach` metres of sorted position (gap: how far
+   * ahead they are now, wrapped round the loop in free ride).
+   */
+  eachAhead(rider, reach, fn) {
+    const list = this.order;
+    if (!list || rider._ord == null || list[rider._ord] !== rider) return;
+    const n = list.length, free = this.mode === 'free', L = this.L;
+    for (let k = 1; k < n; k++) {
+      const j = rider._ord + k;
+      if (!free && j >= n) break;
+      const other = list[j % n];
+      let ahead = other._pos - rider._pos;
+      if (j >= n) ahead += L;
+      if (ahead > reach) break;
+      let gap = other.d - rider.d;
+      if (free) gap = ((gap % L) + L) % L;
+      fn(other, gap);
+    }
+  }
+
+  computeDrafts() {
+    for (const a of this.order) {
       let best = 0, ahead = 0;
-      for (const b of list) {
-        if (a === b) continue;
-        if (b.effects.some((e) => e.id === 'umbrella')) continue; // the Brolly stops anyone drafting
-        if (b.regular && b.name === 'Og Pog') continue; // nobody can hold Og Pog's wheel
-        let gap = b.d - a.d;
-        if (this.mode === 'free') gap = ((gap % this.L) + this.L) % this.L;
+      this.eachAhead(a, 14, (b, gap) => {
+        if (b.effects.some((e) => e.id === 'umbrella')) return; // the Brolly stops anyone drafting
+        if (b.regular && b.name === 'Og Pog') return; // nobody can hold Og Pog's wheel
         gap -= BIKE_LENGTH;
-        if (gap < -0.5 || gap > 12) continue;
+        if (gap < -0.5 || gap > 12) return;
         ahead += 1;
         best = Math.max(best, draftFraction(Math.max(0, gap), b.lateral - a.lateral, 1));
-      }
+      });
       const draftBoost = this.params(a).draftFactor;
       a.draft = Math.min(0.5, best * Math.min(1.25, 1 + 0.06 * Math.max(0, ahead - 1)) * draftBoost);
     }
@@ -550,15 +616,13 @@ export class WorldSim {
         }
       }
     }
-    // Someone right in front and we are faster: move out.
-    for (const other of this.riders) {
-      if (other === rider || other.isGhost) continue;
-      let gap = other.d - rider.d;
-      if (this.mode === 'free') gap = ((gap % this.L) + this.L) % this.L;
+    // Someone right in front and we are faster: move out. (Positions were sorted before anyone moved this step,
+    // so look a little further than 5 m.)
+    this.eachAhead(rider, 5 + 2 * Math.max(5, rider.v), (other, gap) => {
       if (gap > 0 && gap < 5 && Math.abs(other.lateral - target) < 0.75 && rider.v > other.v - 0.3) {
         target = other.lateral + (other.lateral > 0 ? -1.0 : 1.0);
       }
-    }
+    });
     target = Math.max(-half + 0.4, Math.min(half - 0.4, target));
     rider.targetLateral = target;
     const rate = 1.2 * dt;
@@ -623,7 +687,9 @@ export class WorldSim {
       const climb = Math.max(0, this.route.elevation(p.d) - this.route.elevation(prevD));
       this.events.push(...P.recordRiding(this.profile, { distance: p.moved, time: dt, climb, speed: p.v, drafting: p.draft > 0.1 }));
     }
-    // Overtakes: bots we were behind and are now ahead of.
+    // A jump along the road (not ridden): voids segment attempts, and passing everyone on the way is no overtake.
+    const jumped = this.lastPlayerD != null && Math.abs(prevD - this.lastPlayerD) > 0.5;
+    // Overtakes: bots we were behind and are now ahead of. Characters say something as you pass them, or they pass you.
     for (const b of this.riders) {
       if (b === p || b.isGhost || b.pacer) continue;
       let rel = b.d - p.d;
@@ -633,10 +699,10 @@ export class WorldSim {
       }
       const ahead = rel > 0;
       if (b.wasAhead && !ahead && Math.abs(rel) < 20 && riding) this.events.push(...P.recordOvertake(this.profile));
+      if (b.quips && b.wasAhead != null && b.wasAhead !== ahead && Math.abs(rel) < 20 && riding && !jumped) this.quip(b, b.wasAhead ? 'passed' : 'passing');
       b.wasAhead = ahead;
     }
-    // Segment attempts in progress: a jump along the road (not ridden) voids them; otherwise add this step.
-    const jumped = this.lastPlayerD != null && Math.abs(prevD - this.lastPlayerD) > 0.5;
+    // Segment attempts in progress: a jump along the road voids them; otherwise add this step.
     this.lastPlayerD = p.d;
     if (jumped) {
       for (const att of this.segmentState.values()) this.events.push({ type: 'segment-void', segment: att.seg, reason: 'jump' });
@@ -712,6 +778,23 @@ export class WorldSim {
         this.events.push({ type: 'banner', text: m.text });
       }
     });
+  }
+
+  /**
+   * A character speaks: kind 'passed' (you went past them) or 'passing' (they went past you). Not too often, never
+   * the same line twice running; shown over their name for QUIP_SHOW seconds (rider.quip).
+   */
+  quip(rider, kind) {
+    const lines = rider.quips?.[kind];
+    if (!lines?.length) return;
+    if (this.time - this.lastQuipAt < QUIP_GAP || this.time - (rider.quipAt ?? -1e9) < QUIP_COOLDOWN) return;
+    let i = Math.floor(this.quipRandom() * lines.length);
+    if (lines.length > 1 && lines[i] === rider.lastQuip) i = (i + 1) % lines.length;
+    const text = lines[i];
+    rider.quip = { text, kind, until: this.time + QUIP_SHOW };
+    rider.lastQuip = text;
+    rider.quipAt = this.lastQuipAt = this.time;
+    this.events.push({ type: 'quip', rider: rider.name, riderId: rider.id, kind, text });
   }
 
   finishLap() {

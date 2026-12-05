@@ -11,7 +11,8 @@ import * as Lakes from '../../core/lakes.js';
 import { WorldScene } from '../game3d/scene.js';
 import { GameAudio } from '../game3d/audio.js';
 import { makeDales, makeYork, makeLakes } from '../../core/world/worlds.js';
-import { WorldSim, RACE_PRESETS, raceFieldSize } from '../../core/world/sim.js';
+import { WorldSim, RACE_PRESETS, raceFieldSize, freeRideBotCount } from '../../core/world/sim.js';
+import { Commentary, areaAt } from '../../core/world/facts.js';
 import * as P from '../../core/world/progression.js';
 import { ITEMS, ACHIEVEMENTS, CHALLENGES, POWERUPS, TIERS, MAX_LEVEL, PACERS } from '../../core/world/content.js';
 import { riderParams, steadySpeed } from '../../core/world/physics.js';
@@ -131,11 +132,13 @@ function newSim(app, { routeId, mode = 'free', race = null, startPacer = null })
     race,
     ftp: effectiveFtp(app),
     seed: Math.floor(Math.random() * 1e6),
-    botCount: qualityFor(G.profile) === 'low' ? 12 : 22,
+    botCount: freeRideBotCount(r.length, qualityFor(G.profile)),
     startPacer,
     startAt: mode === 'free' && r.resumable ? G.profile.resume?.[r.id] ?? 0 : 0,
   });
   G.startD = G.sim.player.d;
+  // Facts about the area now and then, in free ride.
+  G.commentary = mode === 'free' ? new Commentary({ world: r.world, profile: G.profile }) : null;
   if (routeId === 'lakes') toast('season', ...SEASON_TEXT[G.season], 7);
   G.rideClock = 0;
   G.raceXP = 0;
@@ -149,13 +152,16 @@ function newSim(app, { routeId, mode = 'free', race = null, startPacer = null })
 
 function handleEvent(app, e) {
   // Recent events, for Diagnostics and automated checks.
-  G.eventLog.push({ type: e.type, at: Date.now(), name: e.achievement?.name ?? e.powerup?.name ?? e.segment?.name ?? e.challenge?.name ?? null, medal: e.medal ?? null, level: e.level ?? null, delta: e.delta ?? null, place: e.place ?? null });
+  G.eventLog.push({ type: e.type, at: Date.now(), name: e.achievement?.name ?? e.powerup?.name ?? e.segment?.name ?? e.challenge?.name ?? e.rider ?? null, text: e.type === 'quip' ? e.text : undefined, medal: e.medal ?? null, level: e.level ?? null, delta: e.delta ?? null, place: e.place ?? null });
   if (G.eventLog.length > 600) G.eventLog.splice(0, 100);
   const u = app.settings.get('units');
   const a = G.audio;
   const segmentHud = noteSegmentEvent(app, e); // timed segments and the KOM have their own cards (segments.js)
   switch (e.type) {
-    case 'banner': toast('banner', e.text, '', 3.5); break;
+    case 'banner':
+      toast('banner', e.text, '', 3.5);
+      G.commentary?.hold(6); // no fact while a landmark is announced
+      break;
     case 'pickup': toast('pickup', `${e.powerup.icon} ${e.powerup.name}`, 'Press Space or click to use', 3); a.chime(); break;
     case 'powerup': toast('powerup', `${e.powerup.icon} ${e.powerup.name}!`, e.powerup.text, 3); a.whoosh(); break;
     case 'achievement': toast('achievement', `🏆 ${e.achievement.name}`, e.achievement.text, 6); a.fanfare(); break;
@@ -363,9 +369,11 @@ function RiderList({ sim, units }) {
       let rel = ((r.d - p.d) % L + L) % L;
       if (rel > L / 2) rel -= L;
       return { r, rel };
-    }).filter((x) => Math.abs(x.rel) < 600).sort((a, b) => b.rel - a.rel).slice(0, 8);
+    }).filter((x) => Math.abs(x.rel) < 600).sort((a, b) => b.rel - a.rel);
+    // The riders just ahead of and behind you (a busy road has more than fit).
     const me = rows.findIndex((x) => x.r === p);
-    if (me > 5) rows = rows.slice(me - 5, me + 3);
+    const from = Math.max(0, Math.min(rows.length - 8, me - 4));
+    rows = rows.slice(from, from + 8);
   }
   return html`<div class="riderlist glass">
     ${rows.map((x) => html`<div class="row ${x.r.isPlayer ? 'me' : ''}">
@@ -680,6 +688,7 @@ export function WorldView({ app, openSensors }) {
         scene.resize();
         scene.syncRiders(sim);
         const open = panelRef.current;
+        if (G.commentary && !open) G.commentary.update(real, areaAt(sim.route, sim.player.d));
         scene.cameraMode = G.shotCamera ?? (open === 'garage' ? 'side' : open === 'menu' ? 'cinematic' : G.profile.settings.camera);
         scene.updateCamera(sim, real);
         scene.updateTokens(sim, real * G.timeScale);
@@ -898,6 +907,7 @@ export function WorldView({ app, openSensors }) {
       <div class="hud-bottom">
         <${PowerupSlot} sim=${sim} onUse=${() => sim.usePowerup()} />
         <div class="bottom-mid">
+          <${CommentaryLine} />
           <div class="glass profile-box"><${ElevationProfile} sim=${sim} /></div>
           <${XPBar} profile=${G.profile} compact />
         </div>
@@ -981,40 +991,66 @@ async function captureRidePicture(app, root) {
 }
 
 /** Floating name tags over nearby riders, positioned straight from the 3D camera every frame. */
+/** The commentary line above the elevation profile: a fact about where you are, fading in and out. */
+function CommentaryLine() {
+  const c = G.commentary?.current;
+  const last = useRef(null);
+  if (c) last.current = c;
+  const text = (c ?? last.current)?.text ?? '';
+  return html`<div class="commentary ${c ? 'on' : ''}" aria-live="polite">${text ? html`<span class="ico">💬</span><span>${text}</span>` : null}</div>`;
+}
+
+const escapeHTML = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
 function updatePlates(sim, scene, el) {
   if (!el) return;
   const L = sim.route.length;
-  // Pacers carry their own big watts label in 3D (scene.js), so they need no plate.
+  const speaking = (r) => r.quip && sim.time < r.quip.until;
+  // Pacers carry their own big watts label in 3D (scene.js), so they need no plate. Riders saying something keep
+  // theirs a little longer, so the bubble can be read as they drop behind.
   const list = sim.riders.filter((r) => !r.isPlayer && !r.hidden && !r.pacer).map((r) => {
     let rel = r.d - sim.player.d;
     if (sim.mode === 'free') {
       rel = ((rel % L) + L) % L;
       if (rel > L / 2) rel -= L;
     }
-    return { r, rel };
-  }).filter((x) => x.rel > -15 && x.rel < 90).sort((a, b) => Math.abs(a.rel) - Math.abs(b.rel)).slice(0, 10);
-  while (el.children.length < 10) {
+    return { r, rel, q: speaking(r) };
+  }).filter((x) => (x.rel > -15 && x.rel < 90) || (x.q && x.rel > -60 && x.rel < 120))
+    .filter((x) => scene.isShown?.(x.r) ?? true)
+    .sort((a, b) => (b.q - a.q) || Math.abs(a.rel) - Math.abs(b.rel)).slice(0, 10);
+  while (el.children.length < 11) {
     const d = document.createElement('div');
-    d.className = 'plate';
+    d.className = el.children.length === 10 ? 'quip-aside' : 'plate';
     el.appendChild(d);
   }
   const p = {};
+  let aside = null;
   for (let i = 0; i < 10; i++) {
     const node = el.children[i];
     const x = list[i];
     const at = x && scene.project(sim, x.r, p);
     if (!at) {
+      // Someone speaking out of view (behind the camera): their words go in a bubble at the side instead.
+      if (x?.q && !aside) aside = x.r;
       node.style.display = 'none';
       continue;
     }
     node.style.display = 'block';
     const s = Math.max(0.55, Math.min(1, 14 / Math.max(1, at.distance)));
-    node.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%) scale(${s.toFixed(2)})`;
-    const text = x.r.isGhost ? `<span class="ghost">👻 Your PR</span>` : `<span class="tb" style="background:${x.r.tier.color}">${x.r.tier.short}<b>${x.r.level}</b></span>${x.r.flames ? '🔥 ' : ''}${x.r.name}`;
+    node.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%) scale(${(x.q ? Math.max(0.85, s) : s).toFixed(2)})`;
+    const bubble = x.q ? `<div class="bubble">${escapeHTML(x.r.quip.text)}</div>` : '';
+    const text = x.r.isGhost ? `<span class="ghost">👻 Your PR</span>` : `${bubble}<span class="tb" style="background:${x.r.tier.color}">${x.r.tier.short}<b>${x.r.level}</b></span>${x.r.flames ? '🔥 ' : ''}${escapeHTML(x.r.name)}`;
     if (node.dataset.text !== text) {
       node.innerHTML = text;
       node.dataset.text = text;
     }
+  }
+  const side = el.children[10];
+  const sideText = aside ? `<b>${escapeHTML(aside.name)}</b> ${escapeHTML(aside.quip.text)}` : '';
+  side.style.display = aside ? 'block' : 'none';
+  if (side.dataset.text !== sideText) {
+    side.innerHTML = sideText;
+    side.dataset.text = sideText;
   }
 }
 
